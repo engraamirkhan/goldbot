@@ -2705,7 +2705,7 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     # on box-learn-v1 (docs/research/ruling-2026-12-15-focus.md; CTO removal plan wave 1): tournament,
     # research_director, weekly_review, discovery_nightly, twin_report, attribution, recalibrate, model_watch,
     # self_retrain, sr_v4_cost_inputs (+ _summer), sr_v4_harm, monthly_walkforward and tva_scores are not scheduled.
-    # Their settings.yaml slots stay until the bridge-set wave (build_scheduler walks JOBS only and prunes the rest);
+    # Their settings.yaml slots went on 2026-12-31 (config.RETIRED_KEYS; bringing one back needs its slot too);
     # their code goes in wave 2. CLOSED_SPECS fails health and the unit suite if a closed spec's job comes back
     # geo_label, geo_finetune and geo_refit are not scheduled: geo-v1 closed 2026-12-12 on its history read ABSTAIN
     # (docs/research/prereg-2026-12-11-geo-v1.md section 5); code, aux tables and labels kept for audit

@@ -3,9 +3,8 @@ docs/research/ruling-2026-12-15-focus.md): "remove anything else from the system
 on box-learn-v1.
 
 1. The scheduler stops running the dead-model and dead-research jobs: they leave goldbot.ops.jobs.JOBS. Their
-   `scheduler.<name>` slots stay in config/settings.yaml until the bridge-set wave (W4: a settings change restarts
-   every MT5 bridge), and a slot with no JOBS entry is never scheduled (`build_scheduler` walks JOBS only) and its
-   saved row is pruned, so health drops its job:<name> line.
+   `scheduler.<name>` slots left config/settings.yaml on 2026-12-31 (no MT5 box was up for the change to restart), a
+   saved row is pruned, so health drops its job:<name> line, and a server file that names one still loads.
 2. The sr-v2, sr-v4, exploration-learner, recalibration-p9 and monthly-walkforward specs close (CLOSED_SPECS); their
    jobs leave JOBS (pinned here, so re-scheduling one fails the unit suite) and the learners leave LEARNING_JOBS:
    nightly_costs stays (costs of record) but its exploration learner would otherwise FAIL after three zero-label days.
@@ -17,13 +16,17 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+import pytest
+import yaml
 
-from goldbot.config import DEFAULT_SETTINGS, load_yaml
+from goldbot.config import DEFAULT_SETTINGS, SchedulerSettings, load_settings, load_yaml
 from goldbot.ops import accounts as acc_mod
+from goldbot.ops import health
 from goldbot.ops import learning_contract as lc
 from goldbot.ops.jobs import JOBS, build_scheduler
 from goldbot.ops.scheduler import Schedule, Scheduler
 from goldbot.research import arms
+from tests.test_health import make_ctx
 from tests.test_jobs_integration import _ctx
 
 SPEC = Path(__file__).resolve().parents[1] / "config" / "exploration_arms.yaml"
@@ -71,10 +74,9 @@ def test_the_kept_jobs_stay_scheduled():
     assert set(JOBS) == kept
 
 
-def test_a_focus_job_slot_left_in_settings_is_skipped_and_its_saved_row_pruned(tmp_path):
-    """The slots stay in settings.yaml until W4 (bridge set); the scheduler schedules JOBS only and prunes the rest."""
+def test_a_focus_job_has_no_slot_and_its_saved_row_loads_and_is_pruned(tmp_path):
     configured = set(load_yaml(DEFAULT_SETTINGS)["scheduler"])
-    assert FOCUS_W1_JOBS <= configured
+    assert not FOCUS_W1_JOBS & configured and not FOCUS_W1_JOBS & set(SchedulerSettings.model_fields)
     ctx = _ctx(tmp_path / "data", tmp_path)
 
     def clock() -> pd.Timestamp:
@@ -82,8 +84,28 @@ def test_a_focus_job_slot_left_in_settings_is_skipped_and_its_saved_row_pruned(t
     old = Scheduler(ctx.state_dir / "scheduler.json", clock=clock)
     for name in sorted(FOCUS_W1_JOBS):
         old.add(name, Schedule(kind="daily", at="06:00"), lambda slot: None)
+    # health on the older release's rows, before the scheduler restarts: read as any job, nothing raises
+    before = {c.name: c.status for c in health.check_scheduler(make_ctx(ctx.state_dir, now=clock()))}
+    assert {before[f"job:{n}"] for n in FOCUS_W1_JOBS} == {"ok"}
     sch = build_scheduler(ctx, clock=clock)
     assert set(sch.state) == set(JOBS)
+    after = {c.name for c in health.check_scheduler(make_ctx(ctx.state_dir, now=clock()))}
+    assert after == {"scheduler"} | {f"job:{n}" for n in JOBS}
+
+
+@pytest.mark.parametrize("where", ["settings.yaml", "settings.local.yaml"])
+def test_settings_that_still_name_a_focus_slot_load_with_a_warning(tmp_path, caplog, where):
+    """An older release's settings.yaml under this code (the moments of a rollback), or a server's own file."""
+    base = load_yaml(DEFAULT_SETTINGS)
+    slots = {n: {"kind": "daily", "at": "06:00"} for n in FOCUS_W1_JOBS | {"long_history_refresh"}}
+    if where == "settings.yaml":
+        base["scheduler"] |= slots
+    else:
+        (tmp_path / where).write_text(yaml.safe_dump({"scheduler": slots}), encoding="utf-8")
+    (tmp_path / "settings.yaml").write_text(yaml.safe_dump(base), encoding="utf-8")
+    with caplog.at_level("WARNING", logger="goldbot.config"):
+        s = load_settings(tmp_path / "settings.yaml")
+    assert set(type(s.scheduler).model_fields) == set(JOBS) and all(f"scheduler.{n}" in caplog.text for n in slots)
 
 
 # ------------------------------------------------------------------------------------------------ 2. specs

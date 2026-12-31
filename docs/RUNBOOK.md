@@ -1569,16 +1569,12 @@ Weekdays are Mon-Fri. A job missed while the VPS was down is run once on restart
 | `agents_presession` | Mon-Fri 06:30 | Macro and news analyst writes the pre-session briefing. |
 | `nightly_costs` | Mon-Fri 23:10 | Builds each account's spread/slippage cost table `state\costs_<account>.json`, with the swap and commission the terminal reports (`state\broker_terms_<account>.json`, written by the engine every 6 hours); re-runs the account classifier (`state\classifier_<account>.json`) every night while the class is unknown and on Fridays once it is known. Until an account has been classified (1,000+ London/New York ticks logged) or declares `account_class` in `config/accounts.yaml` (icm-demo: `raw`), its engine opens no positions and the health check warns "account class unknown"; a measured class that disagrees with the declared one makes the stricter (Standard) win and the health check warns "declared raw, measured standard: check the account type"; on a Standard account the 15m families except session-open are off. After the cost tables it runs the exploration learner and then the feature snapshots. Arm shares are equal among the enterable arms (`research.exploration.allocator`). The feature snapshots are the point-in-time default-feature row of every gold candidate, up to 600 decision bars a night (newest first; aux.db `exploration_feature_snapshots`). The job's output reports `coverage_1d`. |
 | `limits_job` | Daily 23:05 (never after midnight UTC) | ADR 0031: decides the adaptive risk limits of each demo account with ceilings (`icm-demo`) for the next day, from all its demo trades and the shadow book since each model went live. Stored in `core.db` (`adaptive_state`, append-only `adaptive_changes`); the engine applies it at 00:00 UTC. Every change sends you a Telegram FYI (nothing to approve). Health check `limits_controller:<account>` fails when the last decision is more than 26 h old; the engine then trades the default limits. |
-| `model_watch` | Daily 23:30 | CUSUM check on any newly promoted champion; restores the previous champion on an alarm. |
 | `agents_daily` | Mon-Fri 23:45 | Data steward, risk officer, execution auditor. |
 | `saturday_retrain` | Saturday 06:00 | Refreshes bars from `data-v1` and the macro series from `macro-v1` (a macro failure does not stop the retrain), decides waiting challengers (promote/retire). New challengers are retrained only while `research.specialist_retrain` is on; it has been off since 2026-11-13 (ML review: shadow AUC 0.44, 0 live agents), so each agent reports "skipped: specialist retrain retired". |
-| `recalibrate` | Saturday 11:30 | Refits only the probability map of each champion and challenger on its recent shadow outcomes (every candidate, taken or not), bounded to +-0.05 per week; logged in `state\recalibration.jsonl`. Promotes nothing. |
-| `tournament` | Saturday 12:00 | Population round: fitness, retirement, promotion to live, cloning, capital shares -> `state\agents.json`. |
 | `agents_weekly` | Saturday 13:00 | Journal coach, improvement agent, research analyst. |
 | `backup` | Daily 22:15 | Brain only: encrypted `restic` backup of the databases, state files, trial registry, models and the brain's own Parquet to Oracle Object Storage, append only (old snapshots are thinned monthly from your Mac to 14 daily, 8 weekly and 12 monthly); result in `state/backup_last.json` (section 0.6). |
 | `restore_drill` | Sunday 10:00 | Restores the latest backup to a temporary folder and verifies checksums, database integrity, row counts and model checksums; result in `state/restore_drill_last.json`. |
 | `broker_ledger` | Daily 23:25 | Read-only: each account's balance, equity, margin and currency, the deposits and withdrawals in the broker's deal history, the balance tied out against the day's deals, and every goldbot position compared with the broker by position id. Stored in `aux.db`; health check `reconcile:<account>` (section 6, "Broker reconciliation"). |
-| `discovery_nightly` | Daily 01:00 (killed by 04:05 at worst: a 02:30 late start + 5,700 s) | Brain, only with `research.discovery.enabled`, `bars_path` and the quarter listed in `k_cap_quarter` (section "Discovery nightly on the brain"): a bounded G2 search on 1h/4h/1d, explore 2010-2017 only, in a child at nice 15; survivors offered as candidate arm rows; run record in aux.db `discovery_runs`, report `state/autodisc/discovery-<day>.md`. Enabled without bars, killed at its budget, or failed: the job fails (health `job:discovery_nightly`) and leaves a `killed`/`failed` row. |
 | `tick_record`, `tick_record_winter` | Daily 21:10 and 22:10 | Read-only, and only while gold is closed (New York's 17:00-18:00 daily break, which is 21:00 UTC in US summer time and 22:00 UTC in winter, or the weekend; the other slot skips): the broker's own XAUUSD ticks of the oldest closed server day not yet recorded (missed days within 7 are back-filled, one a run, and the weekend runs catch up) -> `state/ticks/<account>/<date>.parquet`; days older than `ticks.retain_days` (240) are deleted. Research data for the H-A holiday check; health check `ticks:<account>` (section 6, "Broker tick record"). |
 
 Retired with ADR 0083 (BACKLOG 142, 2026-11-14): `monthly_research`, `gap_watch`, `cpcv_quarterly` and the
@@ -1587,6 +1583,13 @@ health shows no `job:` line for them; a `config/settings.local.yaml` that still 
 loads with a warning (delete the lines). CPCV of a gate-passing trial now runs at promotion (the `tournament` job
 runs it on demand; ADR 0083 amendment) or by hand (`scripts/research_pass.py --cpcv`); the discovery search stays on
 the Mac (launchd, `scripts/autodisc.py nightly`).
+
+Retired with the focus ruling of 2026-12-15, their settings slots removed on 2026-12-31: `tournament`, `research_director`,
+`weekly_review`, `discovery_nightly`, `twin_report`, `attribution`, `recalibrate`, `model_watch`, `self_retrain`,
+`sr_v4_cost_inputs` (and `_summer`), `sr_v4_harm`, `monthly_walkforward`, `tva_scores`; and `long_history_refresh`. The same
+holds for them: no `job:` line, and a server file that names one loads with a warning. Sections below that describe one of
+them apply only once it is brought back: its entry in `JOBS` (goldbot/ops/jobs.py) and its slot in `SchedulerSettings` and
+`config/settings.yaml`, from git, and its name out of `config.RETIRED_KEYS`.
 
 The staff-agent jobs and headline scoring only run when the `anthropic-api-key` secret is stored; otherwise the
 job records "skipped" and headlines are collected unscored. Their total spend is capped by
@@ -4297,7 +4300,8 @@ refuse 1d/1w, so nothing reads the file and the brain has none.
 now names it, so 1d/1w cannot be switched on without it.
 
 **Bring it back, as part of a 1d/1w go-live (BACKLOG 253):**
-1. Revert the commit `fix: retire the long-history refresh job` (the `JOBS` entry, the settings slot, the blocker), and in
+1. Revert the commit `fix: retire the long-history refresh job` (the `JOBS` entry, the settings slot, the blocker), take the job out of
+   `config.RETIRED_KEYS`, and in
    the same change make `refresh_job` raise on `no_file`, `stale` and `no_gold_account`, so the job FAILs instead of reading OK.
 2. Copy the research file `raw/daily/bars/xauusd_1d.parquet` from the Mac to `raw/engine_daily/bars/xauusd_1d.parquet` under
    the brain's data root. A file whose last row is more than 120 days old is `stale`: copy a current one, it is never rebuilt.

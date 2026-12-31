@@ -429,12 +429,10 @@ def test_rollback_model_is_a_registered_ops_command() -> None:
 
 
 # ---------------------------------------------------------------------------------------------- monthly walk-forward
-def test_the_monthly_walkforward_row_runs_on_the_first_of_the_month_at_a_fixed_utc_time() -> None:
+def test_the_monthly_walkforward_is_unscheduled_by_the_focus_ruling() -> None:
     from goldbot.config import load_settings
     from goldbot.ops.jobs import JOBS
-    s = load_settings().scheduler.monthly_walkforward
-    assert s.kind == "monthly" and s.day == 1 and s.weekday is None and s.at == "04:30"
-    assert "monthly_walkforward" not in JOBS  # focus ruling 2026-12-15; slot kept to W4
+    assert "monthly_walkforward" not in JOBS and not hasattr(load_settings().scheduler, "monthly_walkforward")
 
 
 def _trainer_ok(*, window_end: pd.Timestamp, manifests_root: Path, repo: Path) -> list[rm.RunManifest]:

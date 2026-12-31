@@ -461,7 +461,7 @@ def test_full_report_healthy_and_static_subset(tmp_path, monkeypatch):
     healthy_costs(monkeypatch, tmp_path / "config")
     r = health.run_checks(make_ctx(tmp_path))
     assert r.status == "ok", health.render(r)
-    assert {"supervisor", "engine:icm-demo", "risk:icm-demo", "job:research_director", "news", "alerts",
+    assert {"supervisor", "engine:icm-demo", "risk:icm-demo", "job:daily_review", "news", "alerts",
             "heartbeat:telegram", "weekly_cap:icm-demo", "daily_cap:icm-demo"} <= {c.name for c in r.checks}
     s = health.run_checks(make_ctx(tmp_path), static_only=True)
     assert [c.name for c in s.checks] == ["settings", "accounts", "secrets", "disk"]

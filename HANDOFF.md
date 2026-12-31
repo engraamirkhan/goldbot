@@ -13,6 +13,8 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 - A version approved on Telegram now records its own deploy plan (`deploy_slot:approved:brain`), so one that is refused, rolled
   back or lost is told. `deploy_slot plan --drill` tests the alert, labelled as a drill on Telegram and issue #34. A deploy started
   by hand or by a timer elsewhere still needs its `plan`.
+- The settings slots of the 14 jobs the focus ruling retired are gone (config.py, settings.yaml, `RETIRED_KEYS`), and with them
+  `goldbot/ops/retired_jobs.py`, whose lines would have turned WARN on 2027-01-04. Health has no `job:` line for them any more.
 - COHORT-EXECUTION-READ: `scripts/research/cohort_execution_read.py` is the cohort's one execution read, written from
   `docs/research/note-2026-12-24-g3-cohort-basis.md` before any result was seen. The default mode prints row counts only and
   cannot print a measured value. Run it on a settled snapshot of aux.db plus the account's `exit_fills`.
