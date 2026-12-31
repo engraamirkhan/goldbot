@@ -402,3 +402,111 @@ def test_a_newer_commit_contains_an_older_one_and_an_unknown_one_is_not_judged(t
     assert mod.contains(shas[1], A) is None                                 # never fetched: git cannot say
     monkeypatch.setattr(CD, "GIT_TIMEOUT_S", 0.0)
     assert mod.contains(shas[1], shas[0]) is None
+
+
+# ------------------------------------------------------------------------------------------------ approvals, drills
+def _approve(tmp_path: Path, at: pd.Timestamp = SLOT, sha: str = A) -> bool:
+    from goldbot.ops.deploy import DeployWatch
+    (tmp_path / "deploy").mkdir(exist_ok=True)
+    (tmp_path / "deploy" / "pending.json").write_text(json.dumps({"sha": sha}))
+    w = DeployWatch(tmp_path, tmp_path, clock=lambda: at.timestamp())
+    ok = w.approve(sha)
+    f = tmp_path / "deploy" / "approved.json"
+    os.utime(f, (at.timestamp(), at.timestamp()))
+    return ok
+
+
+APPROVED, DRILL = "deploy_slot:approved:brain", "deploy_slot:drill:brain"
+
+
+def test_an_approval_records_its_own_plan_and_one_the_script_refused_is_told(tmp_path):
+    assert _approve(tmp_path)
+    [p] = DS.open_plans(tmp_path)
+    assert (p.host, p.sha, p.kind, p.at) == ("brain", A, "approved", SLOT)
+    (tmp_path / "deploy" / "approved.json").unlink()                        # goldbot-deploy refused it
+    _record(tmp_path, "refused", OLD, A, SLOT + MIN)
+    assert _status(tmp_path, SLOT + 29 * MIN, name=APPROVED) == "ok"
+    c = _lines(tmp_path, SLOT + 30 * MIN)[APPROVED]
+    assert c.status == "warn" and "last attempt: refused" in c.reason and health._alerting(c.name, c.status)
+
+
+def test_an_approval_that_ran_is_met_and_one_not_on_offer_records_nothing(tmp_path):
+    from goldbot.ops.deploy import DeployWatch
+    assert not DeployWatch(tmp_path, tmp_path).approve(A) and DS.open_plans(tmp_path) == []
+    _approve(tmp_path)
+    (tmp_path / "deploy" / "approved.json").unlink()
+    _record(tmp_path, "deployed", OLD, A, SLOT + 2 * MIN)
+    assert _status(tmp_path, SLOT + 30 * MIN, A, name=APPROVED) == "ok" and DS.open_plans(tmp_path) == []
+
+
+def test_an_approval_still_waiting_is_told_once_by_deploy_approval(tmp_path):
+    _approve(tmp_path)
+    now = SLOT + 40 * MIN
+    approval = health.check_deploy_approval(make_ctx(tmp_path, now=now))
+    assert approval is not None and approval.status == "fail"
+    assert _status(tmp_path, now, name=APPROVED) == "ok"
+    (tmp_path / "deploy" / "approved.json").unlink()                        # the file is gone, the version not there
+    assert _status(tmp_path, now, name=APPROVED) == "warn"
+
+
+def test_a_rollback_by_hand_ends_an_approval_but_not_a_later_plan(tmp_path):
+    _approve(tmp_path)
+    (tmp_path / "deploy" / "approved.json").unlink()
+    _plan(tmp_path, sha=B, at=SLOT + pd.Timedelta(hours=1))
+    _record(tmp_path, "rolled_back_manual", A, OLD, SLOT + 5 * MIN)
+    assert _status(tmp_path, SLOT + 30 * MIN, name=APPROVED) is None
+    assert [(p.sha, p.kind) for p in DS.open_plans(tmp_path)] == [(B, "plan")]
+
+
+def test_neither_an_approval_nor_a_drill_replaces_somebodys_plan(tmp_path):
+    _plan(tmp_path, sha=B)
+    _approve(tmp_path)
+    DS.plan(tmp_path, "brain", A, SLOT, now=SLOT, kind="drill")
+    assert {(p.sha, p.kind) for p in DS.open_plans(tmp_path)} == {(B, "plan"), (A, "approved"), (A, "drill")}
+
+
+def test_an_approval_is_never_held_up_by_its_record(tmp_path):
+    (tmp_path / "health_outages.db").write_text("not a database, but long enough to be read as one" * 20)
+    assert _approve(tmp_path)
+    assert json.loads((tmp_path / "deploy" / "approved.json").read_text()) == {"sha": A}
+
+
+def test_a_drill_is_told_as_a_drill_and_ends_by_itself(tmp_path):
+    DS.plan(tmp_path, "brain", A, SLOT, now=SLOT, kind="drill")
+    c = _lines(tmp_path, SLOT + 30 * MIN)[DRILL]
+    assert c.status == "warn" and c.reason.startswith("DRILL") and "not a fault" in c.reason
+    assert health._alerting(c.name, c.status)                               # the whole path is tested
+    sink = _Sink()
+    notes = DS.IssueNotes(lambda: (sink, 34))
+    notes.add({DRILL: c.reason}, SLOT)
+    notes.flush(SLOT)
+    notes.add({DRILL: c.reason, "deploy_slot:brain": "planned"}, SLOT + 20 * MIN)
+    notes.flush(SLOT + 20 * MIN)
+    alone, both = (body for _, body in sink.sent)
+    assert alone.startswith("**Drill") and "did not run**" not in alone
+    fault, _, drill = both.partition("**Drill")
+    assert "deploy_slot:brain: planned" in fault and "drill" not in fault and DRILL in drill
+    assert _lines(tmp_path, SLOT + 90 * MIN) == {} and DS.open_plans(tmp_path) == []
+
+
+def test_the_table_of_2026_12_30_is_read_and_upgraded_in_place(tmp_path):
+    con = sqlite3.connect(tmp_path / "health_outages.db")
+    con.execute("CREATE TABLE deploy_plan (id INTEGER PRIMARY KEY, host TEXT NOT NULL, sha TEXT NOT NULL, at_ns INTEGER NOT "
+                "NULL, planned_ns INTEGER NOT NULL, closed TEXT, closed_ns INTEGER)")
+    index = "CREATE UNIQUE INDEX IF NOT EXISTS deploy_plan_open ON deploy_plan (host) WHERE closed IS NULL"
+    con.execute(index)
+    con.execute("INSERT INTO deploy_plan (host, sha, at_ns, planned_ns) VALUES ('brain', ?, ?, ?)", (B, SLOT.value, SLOT.value))
+    con.commit()
+    assert [(p.sha, p.kind) for p in DS.open_plans(tmp_path)] == [(B, "plan")]
+    _approve(tmp_path)
+    assert {(p.sha, p.kind) for p in DS.open_plans(tmp_path)} == {(B, "plan"), (A, "approved")}
+    con.execute(index)                                                      # the older version after a rollback
+    con.execute("INSERT INTO deploy_plan (host, sha, at_ns, planned_ns) VALUES ('icm-demo', ?, 1, 1)", (A,))
+    con.close()
+
+
+def test_the_cli_records_a_drill(tmp_path, drift, capsys):
+    at = (pd.Timestamp.now("UTC") + pd.Timedelta(hours=5)).isoformat()
+    assert _cli(tmp_path, "plan", A, "--at", at, "--host", "brain", "--drill") == 0
+    assert _cli(tmp_path, "show") == 0 and "drill:brain: aaaaaaaa" in capsys.readouterr().out
+    assert [p.kind for p in DS.open_plans(tmp_path)] == ["drill"]

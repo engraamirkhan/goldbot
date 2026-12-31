@@ -3093,15 +3093,18 @@ positions in MT5, because time and weekend exits do not run while the brain is d
 
 ### Planned deploy missed (`deploy_slot:<host>`)
 
-A deploy planned for later is only noticed when it is recorded. Record it on the brain as soon as it is planned (the
-record starts nothing, it only watches):
+A version approved on Telegram is recorded by the approval itself (`deploy_slot:approved:brain`, due at once). Any other
+deploy planned for later is only noticed when it is recorded. Record it on the brain as soon as it is planned (the record
+starts nothing, it only watches):
 
 ```bash
 sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_slot plan <40-hex sha> --at 2026-12-10T21:00Z --host brain'
 ```
 
 Repeat `--host` for more hosts: `brain`, or an MT5 box by its name in the drift list (`goldbot-drift-<name>`; a wrong name
-prints the list). `show` lists the open plans, `cancel <host>` ends one. A host has one open plan: a new one replaces it.
+prints the list). `show` lists the open plans, `cancel <host>` ends the host's plans. A host has one open plan of each kind: a new one replaces it.
+**To test the alert, add `--drill`** (any 40-hex id the host does not run). It is told on Telegram and on issue #34 as a drill,
+never as a fault, touches no real plan, and ends by itself an hour after it was due.
 **A planned rollback is not covered**: the check asks whether the host has the version, and a newer one always does, so `plan`
 refuses a version the host already has. Check a rollback by hand.
 
@@ -3115,14 +3118,16 @@ Telegram delivered it (at most 3 tries, and none after a lost answer, so a repea
 | ok `planned for ...; judged at ...` | Nothing: the time is ahead. |
 | warn `did not run on <host> ... no attempt recorded` | Whatever was to start it never did (a sleeping machine, a lost timer). Check that the version is still wanted, then deploy it now (0.5) or plan it again. |
 | warn `... last attempt: refused` or `rolled_back` | Read the reason in the deploy message on Telegram, or in `state/deploys.jsonl`. Fix it and deploy, or cancel the plan. |
+| `DRILL, a test of this alert` | Nothing: somebody runs a drill. |
+| ok `not applied yet, told by deploy_approval` | The deploy timer does not run: 0.5. |
 | warn `... no finished deploy of it is recorded` | The files moved but goldbot-deploy never finished: `journalctl -u goldbot-deploy -n 100`, then "Checkout drift". |
 | warn `can't check ... git here does not know a commit` | Usual when nothing ever fetched the version: it runs what the line says. Treat it as not run. |
 | `a deploy ... is in progress or just ended` | Wait: the line keeps its earlier status until the deploy is settled. |
 | warn `can't check ... its commit cannot be read` | A box: see "Checkout drift". The brain: `git -C /opt/goldbot rev-parse HEAD` as the goldbot user. |
 
-The warning ends when a finished deploy put the version or a newer one on the host, or when the plan is replaced or cancelled. A version you
-approved on Telegram needs no plan: health `deploy_approval` fails after 15 minutes when the timer did not apply it, and
-that alert is posted on issue #34 too.
+The warning ends when a finished deploy put the version or a newer one on the host, or when the plan is replaced or cancelled. A rollback by
+hand ends an approved version's plan. While an approval's file still waits after 15 minutes, `deploy_approval` fails instead
+and is posted on issue #34 too.
 
 ### Order not confirmed
 

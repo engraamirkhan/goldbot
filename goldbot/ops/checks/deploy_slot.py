@@ -1,4 +1,4 @@
-"""`deploy_slot:<host>`: a version planned for a host by a time that the host does not run (finding
+"""`deploy_slot:<host>` (`:approved:<host>`, `:drill:<host>`): a version planned for a host by a time that the host does not run (finding
 DEPLOY-SLOT-MISSED; the record and the restart holds: goldbot/ops/deploy_slot.py).
 
 Each open plan is judged once, at its deadline (its time + GRACE_MIN, restart holds not counted):
@@ -12,8 +12,10 @@ Each open plan is judged once, at its deadline (its time + GRACE_MIN, restart ho
 
 What runs: this checkout and state/deploys.jsonl for the brain, the box's drift report for an MT5 box.
 
-An approval on Telegram that is not applied is the older `deploy_approval` check's (goldbot/ops/checks/services.py); its
-alert is posted on the status issue the same way.
+An approval on Telegram records its own plan. While its file still waits past 15 minutes the older `deploy_approval` check
+(goldbot/ops/checks/services.py) FAILs, posted on the status issue the same way, and the plan stays quiet: one fault, one
+alert. The plan tells what that check cannot see once the file is gone: refused, rolled back, lost. A rollback by hand after
+the approval ends it. A drill says so in its reason and ends by itself.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ from goldbot.ops.bridge_compat import repo_commit
 from goldbot.ops.checks._base import WATCH_FILE, Check, Status, WatchState
 from goldbot.ops.checks.checkout_drift import IN_PROGRESS_S, CantCheck, _git, box_report, running_sha
 from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
+from goldbot.ops.checks.services import check_deploy_approval
 
 if TYPE_CHECKING:
     from goldbot.ops.health import HealthContext
@@ -115,16 +118,19 @@ def running(host: str) -> str | None:
     return h.head if h is not None else None
 
 
+def _records(ctx: HealthContext) -> list[str]:
+    try:
+        return (ctx.state_dir / "deploys.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+
+
 def _attempt(ctx: HealthContext, p: D.Plan) -> str:
     """What the brain's goldbot-deploy last recorded for this version since it was planned."""
     if p.host != D.BRAIN:
         return "read the box's own deploy record"
     last = None
-    try:
-        lines = (ctx.state_dir / "deploys.jsonl").read_text(encoding="utf-8").splitlines()
-    except (OSError, ValueError):
-        lines = []
-    for line in lines:
+    for line in _records(ctx):
         try:
             r = json.loads(line)
             if r["to"] == p.sha and pd.Timestamp(r["ts"]) >= p.planned and _WORD.match(r["result"]):
@@ -134,11 +140,30 @@ def _attempt(ctx: HealthContext, p: D.Plan) -> str:
     return f"last attempt: {last}" if last else "no attempt recorded"
 
 
+def _rolled_back_by_hand(ctx: HealthContext, p: D.Plan) -> bool:
+    """The operator went back to an older version after the approval: its answer, not a deploy that did not run."""
+    for line in _records(ctx):
+        try:
+            r = json.loads(line)
+            if r["result"] == "rolled_back_manual" and pd.Timestamp(r["ts"]) >= p.planned:
+                return True
+        except (ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
+def _what(p: D.Plan) -> str:
+    drill = "DRILL, a test of this alert and not a fault: " if p.kind == "drill" else ""
+    return f"{drill}{p.sha[:8]} {'approved' if p.kind == 'approved' else 'planned for'} {p.at:%Y-%m-%d %H:%M} UTC"
+
+
 def _judge(ctx: HealthContext, p: D.Plan, engines: bool) -> Check:
-    name, what = f"{NAME}:{p.host}", f"{p.sha[:8]} planned for {p.at:%Y-%m-%d %H:%M} UTC"
+    name, what = f"{NAME}:{p.line}", _what(p)
     due = D.deadline(p.at, p.host, engines=engines)
     if ctx.now < due:
         return Check(name=name, status="ok", reason=f"{what}; judged at {due:%Y-%m-%d %H:%M} UTC")
+    if p.kind == "approved" and (a := check_deploy_approval(ctx)) is not None and a.status == "fail":
+        return Check(name=name, status="ok", reason=f"{what}: not applied yet, told by deploy_approval")
     h = _brain(ctx) if p.host == D.BRAIN else box(p.host)
     if h is None:
         return Check(name=name, status="warn", reason=f"can't check whether {what} ran on {p.host}: its commit cannot be "
@@ -181,9 +206,13 @@ def check_deploy_slot(ctx: HealthContext) -> list[Check] | None:
     for p in plans:
         if p.host in gone:
             _close(ctx, p, "reclaimed")
+        elif p.kind == "approved" and _rolled_back_by_hand(ctx, p):
+            _close(ctx, p, "cancelled")
+        elif p.kind == "drill" and ctx.now >= D.deadline(p.at, p.host, engines=engines) + D.DRILL_FOR:
+            _close(ctx, p, "drilled")
         else:
             out.append(_judge(ctx, p, engines))
     shown = {c.name for c in out}
-    out += [Check(name=f"{NAME}:{p.host}", status="ok", reason=f"{p.sha[:8]} planned for {p.at:%Y-%m-%d %H:%M} UTC ran")
-            for p in {p.host: p for p in met}.values() if f"{NAME}:{p.host}" not in shown]
+    out += [Check(name=f"{NAME}:{p.line}", status="ok", reason=f"{_what(p)} ran")
+            for p in {p.line: p for p in met}.values() if f"{NAME}:{p.line}" not in shown]
     return out or None
