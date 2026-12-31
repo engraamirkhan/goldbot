@@ -2463,7 +2463,10 @@ Exits, stops, time exits and the kill switch run as normal. `history_read`: the 
 raised (`history_backfill.read_error` in `engine_<account>.json` names the exception; the first one is in the journal
 with its traceback: `sudo journalctl -u goldbot-engine@<account> | grep "history:"`). A library upgrade (duckdb 2.0,
 backlog 156), a corrupt part file or an unreadable data root are the usual causes. `QuarantineReadError` means
-`bars_quarantine` is the table that does not read; a store without that table is fine. Fix the store; the engine reads it
+`bars_quarantine` is the table that does not read. One broken file of any account refuses entries on every engine that
+reads this store; the engine keeps its bars and runs its exits. The log line names the file. Restore that file from a
+backup, never delete it: a deleted file names nothing, so the engine would read the minutes it quarantined.
+Fix the store; the engine reads it
 again every 30 min and lifts the refusal by itself, no restart needed. `history_short`: the warm start loaded fewer
 1m bars than `engine.warm_start_min_bars` (28 800; `history_backfill.read_short` shows bars and min). The data root
 is usually not synced (a re-host, a missed release sync). It lifts once the window holds the minimum, from the broker

@@ -107,10 +107,14 @@ def quarantined_copies(store: Store, rows: pd.DataFrame, *, source: str, table: 
                        symbol: str = "XAUUSD", start: pd.Timestamp | None = None,
                        end: pd.Timestamp | None = None) -> pd.Series[bool]:
     """Per row of `rows` (positional; 1m bars of `table`, `source`, `symbol`): True when bars_quarantine holds this very
-    copy of the minute quarantined from that table: same ts_utc, bid and ask close and, where `rows` carry it, write
-    time (`available_utc`, none equal to none; a release file has none yet when it is checked). A later copy with other values or another write time is not a quarantined copy: a
+    copy of the minute quarantined from that table: same ts_utc, bid and ask close and, where `rows` carry a write
+    time (`available_utc`; a release file has none yet when it is checked), the same visible_at and available_utc (none
+    equal to none), the identity of `account_bars.quarantined_versions`. Any other copy is not the quarantined one: a
     refetched release minute is checked again and, clean, repairs the minute (code review LOW 3 of afda82e0), and a
-    corrected live minute stays readable. The quarantine row itself stays, as lineage (never edited, never deleted).
+    corrected live minute stays readable, also one repaired by its visible_at alone (repair_visible_at,
+    scripts/quarantine_tz_ticks_2026_10_26.py). The quarantine row itself stays, as lineage (never edited, never
+    deleted). `quarantined_utc` is ignored: this is for a live engine and the ingest, never for a replay with a past
+    `now`, which would not know yet what was quarantined later.
     `start`, `end`: the window of `rows`, so only that part of the quarantine is read. No quarantine table names
     nothing; an unreadable one raises QuarantineReadError."""
     none = pd.Series(False, index=range(len(rows)))
@@ -131,7 +135,7 @@ def quarantined_copies(store: Store, rows: pd.DataFrame, *, source: str, table: 
 
     def key(b: pd.DataFrame) -> pd.MultiIndex:
         return pd.MultiIndex.from_arrays([minute(b), b["bid_close"].astype(float), b["ask_close"].astype(float),
-                                          *([_stamp_ns(b, "available_utc")] if stamped else [])])
+                                          *([_stamp_ns(b, c) for c in ("visible_at", "available_utc")] if stamped else [])])
     out = np.isin(minute(rows), minute(q))         # only these minutes are compared: a warm start loads weeks of them
     if out.any():
         out[out] = key(rows[out]).isin(key(q))
