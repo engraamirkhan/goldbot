@@ -1,0 +1,219 @@
+"""The engine's history reads skip a quarantined version still in its table (finding ENGINE-QUARANTINE-WARMSTART).
+
+Design rule (goldbot/data/quarantine.py): `move_rows` writes the quarantine copy first and rewrites the table after it,
+so a crash between the two leaves the bad version in both. The engine must then read what it would read after the
+finished move: the named version is gone, every other version of the minute (an honest later copy) stays."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+
+from goldbot.data import quarantine as qr
+from goldbot.data.resample import ticks_to_1m
+from goldbot.data.store import Store
+from goldbot.engine import Engine, history
+from goldbot.engine.history import LIVE_TABLE
+from goldbot.ops import health
+from tests.test_engine_history_read import LIVE_FROM, TICKS, _engine, _feed
+from tests.test_health import make_ctx
+
+OWN_FROM = pd.Timestamp("2025-03-11", tz="UTC")
+LEGACY_FROM = pd.Timestamp("2025-03-07", tz="UTC")
+SPIKE = 500.0
+# the three keys a gold warm start reads, and a minute range each one alone serves
+RELEASE = ("bars_1m", "dukascopy", pd.Timestamp("2025-03-05 10:00", tz="UTC"))
+LEGACY = (LIVE_TABLE, "icm", pd.Timestamp("2025-03-10 10:00", tz="UTC"))
+OWN = (LIVE_TABLE, "icm-demo", pd.Timestamp("2025-03-12 10:00", tz="UTC"))
+FIVE = pd.Timedelta(minutes=5)
+
+
+class Crash(BaseException):
+    """The process died here."""
+
+
+def _minutes(lo: pd.Timestamp | None, hi: pd.Timestamp) -> pd.DataFrame:
+    return ticks_to_1m(TICKS[(TICKS["ts_utc"] < hi) & ((TICKS["ts_utc"] >= lo) if lo is not None else True)])
+
+
+def _spiked(b: pd.DataFrame, at: pd.Timestamp) -> pd.DataFrame:
+    """`b` with the five minutes from `at` wrong by SPIKE."""
+    bad = (b["ts_utc"] >= at) & (b["ts_utc"] < at + FIVE)
+    assert bad.sum() == 5
+    cols = [c for c in b.columns if c.startswith(("bid_", "ask_"))]
+    return b.assign(**{c: b[c].where(~bad, b[c] + SPIKE) for c in cols})
+
+
+def _seed(tmp_path: Path, bad_at: pd.Timestamp) -> Store:
+    store = Store(tmp_path / "data")
+    store.append("bars_1m", _spiked(_minutes(None, LEGACY_FROM), bad_at) if bad_at < LEGACY_FROM
+                 else _minutes(None, LEGACY_FROM), source="dukascopy")
+    for source, lo, hi in (("icm", LEGACY_FROM, OWN_FROM), ("icm-demo", OWN_FROM, LIVE_FROM)):
+        b = _minutes(lo, hi)
+        b = _spiked(b, bad_at) if lo <= bad_at < hi else b
+        store.append(LIVE_TABLE, b.assign(available_utc=b["visible_at"]), source=source, symbol="XAUUSD")
+    return store
+
+
+def _move(store: Store, table: str, source: str, at: pd.Timestamp) -> int:
+    return qr.move_rows(store, table, source=source, symbol="XAUUSD", reason=qr.BACKDATED_CORRECTION, now=LIVE_FROM,
+                        select=lambda _f, r: (r["ts_utc"] >= at) & (r["ts_utc"] < at + FIVE), apply=True)
+
+
+def _crashed_move(monkeypatch: pytest.MonkeyPatch, store: Store, table: str, source: str, at: pd.Timestamp,
+                  after_rewrite: bool = False) -> None:
+    """`_move` killed between the quarantine copy and the table rewrite, or (`after_rewrite`) between the rewrite and
+    the removal of the old parts: both leave the bad version in both tables."""
+    real = Store._write_atomic
+
+    def write(pdir: Path, *a: Any, **kw: Any) -> None:
+        if store.table_dir(table) in pdir.parents:
+            if after_rewrite:
+                real(pdir, *a, **kw)
+            raise Crash
+        real(pdir, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(Store, "_write_atomic", staticmethod(write))
+        with pytest.raises(Crash):
+            _move(store, table, source, at)
+    for t in (table, "bars_quarantine"):
+        assert len(store.read(t, source=source, symbol="XAUUSD", start=at, end=at + FIVE)) == 5, t
+
+
+def _warm(tmp_path: Path) -> Engine:
+    eng = _engine(tmp_path)
+    eng.warm_start(LIVE_FROM)
+    return eng
+
+
+def _at(eng: Engine, at: pd.Timestamp) -> pd.DataFrame:
+    b = eng.bars_1m
+    return b[(b["ts_utc"] >= at) & (b["ts_utc"] < at + FIVE)]
+
+
+# ------------------------------------------------------------------------------------------- the crash
+@pytest.mark.parametrize("after_rewrite", [False, True], ids=["before_the_rewrite", "before_the_old_parts_go"])
+@pytest.mark.parametrize("key", [RELEASE, LEGACY, OWN], ids=["release", "legacy_live", "own_live"])
+def test_a_warm_start_after_a_crashed_move_holds_what_it_holds_after_the_finished_move(tmp_path, monkeypatch, key,
+                                                                                       after_rewrite):
+    table, source, at = key
+    _move(_seed(tmp_path / "done", at), table, source, at)
+    done = _warm(tmp_path / "done")
+    _crashed_move(monkeypatch, _seed(tmp_path / "crashed", at), table, source, at, after_rewrite)
+    crashed = _warm(tmp_path / "crashed")
+    assert _at(crashed, at).empty                              # the quarantined version is never read
+    pd.testing.assert_frame_equal(crashed.bars_1m, done.bars_1m)
+    assert crashed.history.cutover == done.history.cutover and not crashed._dq_blocking()
+
+
+def test_a_release_reload_never_heals_a_hole_with_a_quarantined_version(tmp_path, monkeypatch):
+    table, source, at = RELEASE
+    store = _seed(tmp_path, at)
+    _crashed_move(monkeypatch, store, table, source, at)
+    eng = _warm(tmp_path)
+    b = eng.bars_1m
+    lo, hi = at - pd.Timedelta(hours=1), at + pd.Timedelta(hours=1)
+    eng.bars_1m = b[(b["ts_utc"] < lo) | (b["ts_utc"] >= hi)].reset_index(drop=True)
+    assert history.reload_release(eng, LIVE_FROM) == 115       # the two hours but the five quarantined minutes
+    assert _at(eng, at).empty
+
+
+# ------------------------------------------------------------------------------------------- the honest later copy
+def test_a_corrected_copy_written_after_the_crash_is_read(tmp_path, monkeypatch):
+    table, source, at = OWN
+    store = _seed(tmp_path, at)
+    _crashed_move(monkeypatch, store, table, source, at)
+    good = _minutes(at, at + FIVE)
+    store.append(table, good.assign(available_utc=LIVE_FROM - FIVE), source=source, symbol="XAUUSD")
+    got = _at(_warm(tmp_path), at)
+    assert got["bid_close"].tolist() == good["bid_close"].tolist()
+
+
+def test_a_corrected_copy_beside_the_quarantined_version_is_read_whatever_their_order(tmp_path, monkeypatch):
+    """Both versions in the table (an append that died before its old parts went): the filter runs before the
+    one-copy-per-minute rule, so the bad version never shadows the honest one."""
+    table, source, at = OWN
+    store = _seed(tmp_path, at)
+    _crashed_move(monkeypatch, store, table, source, at)
+    good = _minutes(at, at + FIVE)                             # lower prices: read before the spiked version
+    store.append(table, good.assign(available_utc=LIVE_FROM - FIVE), source=source, symbol="XAUUSD", dedupe=False)
+    assert _at(_warm(tmp_path), at)["bid_close"].tolist() == good["bid_close"].tolist()
+
+
+def test_a_corrected_copy_with_the_same_closes_is_told_apart_by_its_write_time(tmp_path, monkeypatch):
+    """A bad high corrected alone: bid and ask close equal the quarantined version's, the write time does not."""
+    table, source, at = OWN
+    store = _seed(tmp_path, at)
+    _crashed_move(monkeypatch, store, table, source, at)
+    bad = store.read(table, source=source, symbol="XAUUSD", start=at, end=at + FIVE)
+    fixed = bad.drop(columns=["source", "symbol", "year", "month"], errors="ignore").assign(
+        bid_high=bad["bid_high"] + 1.0, available_utc=LIVE_FROM - FIVE)
+    store.append(table, fixed, source=source, symbol="XAUUSD")
+    assert _at(_warm(tmp_path), at)["bid_high"].tolist() == fixed["bid_high"].tolist()
+
+
+def test_a_repaired_release_minute_with_the_same_stamps_is_read(tmp_path, monkeypatch):
+    """The release keeps no write time: a re-pulled minute differs from the quarantined one by its prices only."""
+    table, source, at = RELEASE
+    store = _seed(tmp_path, at)
+    _crashed_move(monkeypatch, store, table, source, at)
+    good = _minutes(at, at + FIVE)
+    store.append(table, good, source=source)
+    assert _at(_warm(tmp_path), at)["bid_close"].tolist() == good["bid_close"].tolist()
+
+
+def test_a_quarantine_row_of_another_table_or_account_removes_nothing(tmp_path):
+    store = _seed(tmp_path, OWN[2])
+    before = _warm(tmp_path).bars_1m
+    bad = store.read(LIVE_TABLE, source="icm-demo", symbol="XAUUSD", start=OWN[2], end=OWN[2] + FIVE)
+    bad = bad.drop(columns=["source", "symbol", "year", "month"], errors="ignore").assign(quarantine_reason="x")
+    store.append("bars_quarantine", bad.assign(from_table="bars_1m"), source="icm-demo")
+    store.append("bars_quarantine", bad.assign(from_table=LIVE_TABLE), source="icm-probe")
+    pd.testing.assert_frame_equal(_warm(tmp_path).bars_1m, before)
+
+
+# ------------------------------------------------------------------------------------------- missing or unreadable
+def test_a_store_without_a_quarantine_table_warm_starts_whole_and_refuses_nothing(tmp_path):
+    store = _seed(tmp_path, OWN[2])
+    assert not store.table_dir("bars_quarantine").exists()
+    eng = _warm(tmp_path)
+    assert len(_at(eng, OWN[2])) == 5 and not eng._dq_blocking() and eng.history.read_error is None
+
+
+def test_an_unreadable_quarantine_starts_the_engine_refuses_entries_and_heals_when_it_reads_again(tmp_path,
+                                                                                                  monkeypatch):
+    """Unknown is never "nothing quarantined" (QuarantineReadError): the fail-closed path of any failed history read.
+    The engine starts, its exits run, health names the quarantine, and the next re-read lifts the refusal."""
+    table, source, at = OWN
+    store = _seed(tmp_path, at)
+    _crashed_move(monkeypatch, store, table, source, at)
+    part, = store.table_dir("bars_quarantine").rglob("*.parquet")
+    whole = part.read_bytes()
+    part.write_bytes(b"not a parquet file")
+    eng = _warm(tmp_path)                                      # no crash
+    assert eng._dq_blocking() == {"history_read"}
+    _feed(eng, LIVE_FROM, LIVE_FROM + pd.Timedelta(minutes=20))
+    c = health.check_engine(make_ctx(tmp_path), "icm-demo")
+    assert c.status == "fail" and "QuarantineReadError" in c.reason and "exits run" in c.reason
+    part.write_bytes(whole)
+    _feed(eng, LIVE_FROM + pd.Timedelta(minutes=20), LIVE_FROM + pd.Timedelta(hours=2))
+    assert not eng._dq_blocking() and len(eng.bars_1m) > 10_000 and _at(eng, at).empty
+
+
+# ------------------------------------------------------------------------------------------- the cost
+def test_the_quarantine_is_read_only_over_the_window_being_loaded(tmp_path, monkeypatch):
+    _seed(tmp_path, OWN[2])
+    asked: list[dict[str, Any]] = []
+    real = Store.read
+
+    def read(store: Store, table: str, **kw: Any) -> pd.DataFrame:
+        if table == "bars_quarantine":
+            asked.append(kw)
+        return real(store, table, **kw)
+    monkeypatch.setattr(Store, "read", read)
+    eng = _warm(tmp_path)
+    lo = LIVE_FROM - pd.Timedelta(days=history._window_days(eng))
+    assert {(a["source"], a["symbol"]) for a in asked} == {(s, "XAUUSD") for s in ("dukascopy", "icm", "icm-demo")}
+    assert len(asked) == 3 and all(a["start"] == lo and a["end"] == LIVE_FROM for a in asked)
