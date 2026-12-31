@@ -2056,3 +2056,11 @@ findings:
     due: 2027-03-31
     source: "author and trading-safety 2026-12-31: after a failed bar read the cut-over moves to the start of the broker fill, and the later re-read drops the account's own minutes before it for the release's, until a restart. Entries stay refused on a hole over 60 minutes. Pass: the re-read restores the cut-over a clean warm start would give, with a test"
     check: {fn: manual, params: {}}
+
+  - id: APPROVAL-AUDIT-ORDER
+    title: A deploy approval's audit row is written before anything that can wait
+    owner: sre
+    severity: low
+    due: 2027-02-26
+    source: "security review 2026-12-31: the approval now records its plan before the bot writes who tapped, and a locked health_outages.db can hold that for several seconds; a crash in between leaves an approval without its audit row. The approval itself is written first and is not affected. Pass: the audit row comes first, or the plan is recorded off the event loop with a short timeout, with a test"
+    check: {fn: manual, params: {}}
