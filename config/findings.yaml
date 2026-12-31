@@ -27,7 +27,7 @@ findings:
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (research-director ruling 2026-12-21 s.3): it is the G3
     # question itself; no order is possible after the reclaim, so the check reads cant_check, never pass; the G3 read
     # closes or keeps it
-    source: audit 2026-11-20 summary 1-2, finance N1-N3 (A1, A2), performance s.1
+    source: audit 2026-11-20 summary 1-2, finance N1-N3 (A1, A2), performance s.1. Kept 2026-12-31 (product-owner) - this row is the G3 question, so it is also how a missed G3 read would show. A MAINTENANCE verdict does not close it. Still true - the demo book lost money after costs and no new fill can change that. On the G3 day the evaluator records the verdict here and the row stays open, re-dated to a review after orders resume
     # 2026-12-18 read (scorecard 2026-12-18): a true fail, -0.134 R on n 524 over 20 d (fills to the 2026-12-14 cut). Not
     # re-dated: no arm sends since ADR 0125, so it stays failing until the window holds the box-learn arms' fills; judged at G3.
     # Evidence 2026-12-08 (research-director, brain ledger read-only, fills opened in 14 d): the book is net negative;
@@ -322,10 +322,10 @@ findings:
     title: Forward r2 reads void or stratify entries the live gate refuses spread_over_stop, as the history replay does (both compare the same candidate sets)
     owner: data-engineer
     severity: medium
-    due: 2027-01-08
+    due: 2027-03-31
     # 2026-12-21 re-dated from 2026-12-19 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a test in the
     # forward labeller, actionable without a box
-    source: quant review of carrier/cycle-1206 C3c
+    source: quant review of carrier/cycle-1206 C3c. Re-dated 2026-12-31 from 2027-01-08 to 2027-03-31 (product-owner) - waits for the next forward read of an arm. No engine writes candidates and no forward read is booked. Still exposed - forward labels include entries the live gate would refuse, so no forward r2 figure is compared with a history replay until this closes. Research only, so no live tag
     check: {fn: manual, params: {}}
 
   - id: TWIN-REPORT-RESIDUALS
@@ -704,12 +704,12 @@ findings:
     title: Default test run under 10 minutes; the five flakiest tests fixed (0 reruns in 5 runs)
     owner: test-engineer
     severity: medium
-    due: 2027-01-15
+    due: 2027-03-31
     source: audit 2026-11-20 engineering debts 6-7.
       Re-dated 2026-12-17 from 2026-12-04 to 2026-12-29 (program-director) - wave W2 (ADR 0125 F6, 12-22) deletes
       about 90 test files, so the suite is re-measured on what remains, not tuned now.
       Measured 2026-12-26 on the CI run of PR 672 - seven unit shards take 9.7 to 18.1 minutes each, so the row is not met.
-      Re-dated to 2027-01-15 with the slipped wave W2 (COST-DEFAULT-REPIN), whose deletions it waits for
+      Re-dated to 2027-01-15 with the slipped wave W2 (COST-DEFAULT-REPIN), whose deletions it waits for. Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - waits for wave W2, which has delivered nothing. Measured on the main CI run of 2026-12-30, the seven unit shards take 10 to 19 minutes, so the row is not met. Still exposed - slow feedback and flaky tests, no trading risk. If W2 is dropped at maintenance, the test-engineer re-scopes this row that week
     check: {fn: manual, params: {}}
 
   - id: ENG-RUNTIME-DEPS
@@ -871,13 +871,14 @@ findings:
     title: Every broker-filled trade has its close recorded; daily broker tie-out tolerance tightened to pennies
     owner: program-director
     severity: low
-    due: 2027-01-15
+    due: 2027-03-31
     # 2026-12-21 re-dated from 2026-12-04 to 2027-01-15 (owner re-dated in triage 2026-12-21): no box; gated by the
     # rebuild condition (cfo-ruling 2026-12-21); the broker tie-out needs a bridge to read deals
     source: finance reconciliation 2026-11-22 (one icm-probe Brent short of 2026-11-04 filled with no recorded close; a
-      small residual absorbed by the daily check's tolerance); also relabel the October cost probes executed on icm-demo
+      small residual absorbed by the daily check's tolerance); also relabel the October cost probes executed on icm-demo. Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - a tighter tie-out can only be proven on new broker reads, which need a rebuilt box. Still exposed - one former Brent trade still reads open in our records although the last broker read was flat, and the daily tolerance can absorb a small error. ORPHAN-BOOK-CLOSE settles that trade. Relabelling the October cost probes needs no box. Now blocks a live unlock
     # Cycle 2026-12-17, date kept (overdue): the Brent row is still open in the brain ledger with no broker position (day
     # 43). ruling-2026-12-15-focus.md section 6 needs it reconciled before W4.
+    blocks_live: true
     check: {fn: manual, params: {}}
 
   - id: SRE-BROKER-M1-EROFS
@@ -911,22 +912,22 @@ findings:
     title: A live host never rolls back to a release without the ADR 0106 real-money limits (a rollback floor for live engines)
     owner: sre
     severity: high
-    due: 2027-01-15
+    due: 2027-02-26
     blocks_live: true
     # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: trading-safety review of PR 491 (M3); the auto-rollback watcher can restore an older release that ignores the
-      risk file's rm_daily_stop and has no real-money limits; needed before any live account is enabled
+      risk file's rm_daily_stop and has no real-money limits; needed before any live account is enabled. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - it matters only on a host with a live engine, and none exists. A live unlock is refused while this row is open. Still exposed - the deploy tool has a floor, but nothing proves that a live host's floor is at or above the release with the real-money limits. The code and its test need no box and are done before any live account is enabled. Keeps its live tag
     check: {fn: manual, params: {}}
 
   - id: ADR0106-REAL-MONEY-MISMATCH-HEALTH
     title: Health FAILs (real_money_mismatch) and Telegram alerts when an engine started wound down without the real-money limits
     owner: sre
     severity: high
-    due: 2027-01-15
+    due: 2027-02-26
     blocks_live: true
     # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: trading-safety sign-off of PR 491 (64bf4372); due before any unlock_live on icm-live or vantage-live, whichever
-      comes first; check in goldbot/ops/checks/engine.py reading the reason the engine writes to its state file
+      comes first; check in goldbot/ops/checks/engine.py reading the reason the engine writes to its state file. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - it can fire only on a live engine, and none exists. A live unlock is refused while this row is open. Still exposed - a live engine that started without the real-money limits would raise no named health FAIL or alert. The check and its test need no box and are done before any live account is enabled. Keeps its live tag
     check: {fn: manual, params: {}}
 
   # ---------------------------------------------------------------- ADR 0106 lane 3 (reproducibility and model quality)
@@ -991,11 +992,11 @@ findings:
     title: Promotion and the paper gate read ADR 0106 (paired vs live 30-60 days, as-if real-money sizing, Sharpe above 1, beats buy-and-hold, costs under a third)
     owner: implementer
     severity: high
-    due: 2027-01-15
+    due: 2027-03-31
     blocks_live: true
     # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: ADR 0106 gap map 2026-11-26 lane 2 (OC2, OC5, GP1-GP3, GO2, GO3); follow-ups - jobs._decide_challengers builds
-      the paired and as-if reads (today every challenger waits), lane 1 ADV into `run.py gates`
+      the paired and as-if reads (today every challenger waits), lane 1 ADV into `run.py gates`. Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - waits for a challenger model with paired days to judge. None exists and none can arise without fills. A live unlock is refused while this row is open. Still exposed - the job does not build the paired and as-if reads, so every challenger waits and none is promoted, which is the safe side. Keeps its live tag
     check: {fn: manual, params: {}}
 
   - id: FAMILY-ONE-ORDER
@@ -1116,6 +1117,7 @@ findings:
     owner: data-engineer
     severity: high
     due: 2027-03-31
+    blocks_live: true
     # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
     # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
     source: "G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause notes docs/data/feature-parity-2026-12-07.md and docs/data/feature-parity-rc3.md; health row parity:<model_version> (newest day on current read_rule rows). Pass rule (quant C4, review of RC3 2026-12-08): Passes when, on nightly-written snapshots with read_rule = engine_read-2 only, for 3 consecutive UTC trading days after the deploy, every account with >= 10 joined candidates that day has inputs-match share >= 0.99 and all-columns share >= 0.99 at TOL 1e-6; the 3 days together include, per account, >= 1 engine restart, >= 1 Sunday/Monday open (Asia session) and >= 1 d1 rollover; any miss is attributed (RC4, F5 or new) before the pass is recorded. The 2026-12-08 in-memory 65/65 is root-cause evidence, not pass evidence. SUPERSEDED 2026-12-14 (quant re-scope, recorded before the 12-12 snapshot is read at 23:10 UTC): Pass rule (quant C4, re-scoped 2026-12-14 before the 12-12 snapshot was read): on nightly snapshots with read_rule = engine_read-2 (model-scored replay-only candidates included when they are scored on the engine path and snapshotted), per broker feed (icm, vantage): 3 qualifying UTC trading days (each >= 10 joined) within 7 consecutive trading days after the deploy. A day with < 10 joined neither qualifies nor breaks the run, but its candidates and misses count in the pooled share and in coverage. Pooled inputs-match share and all-columns share >= 0.99 at TOL 1e-6 on >= 100 joined (below 100 this means 0 misses; report the 95% upper bound 3/n). Per account that sends or scores: 0 misses on cost-derived columns, and >= 1 engine restart, >= 1 Sunday/Monday open and >= 1 d1 rollover in the window. Every miss is attributed (RC4, F5 or new) from the per-candidate column diff; a new attribution voids the window. A broker without the volume fails; it does not pass vacuously. Read 2026-12-14 (health captures, ~/tmp/cycle-1214b/parity-read.md): NOT YET; vantage 12-09..12-11 100%, icm misses 12-09..12-11 (12-11 S1A/S1B/Z5P on cost columns em_atr_cost/em_yz_*_cost/spread_atr, provisional new cause; Z3D/Z2P unattributed); attribution needs one read-only aux.db read as the service user."
@@ -1137,14 +1139,14 @@ findings:
     title: Deploys are bounded and staggered (ssh timeouts, one engine at a time, session guard, per-account 10-minute check in the log)
     owner: sre
     severity: medium
-    due: 2027-01-15
+    due: 2027-03-31
     # 2026-12-28 kept (trading-safety review): staggering the engine stops is code; only the measurement needs engines
     # 2026-12-21 re-dated from 2026-12-31 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); the per-account 10-minute check is read at the first engine re-enable
     source: G7 red-team 2026-12-07 CTO F4/F8 (12-06 deploy hung 25 min on one host; engines stop in the same second, 9 of 13 in session); passes 12-08..12-14 with no two engine stops within 60 s and no deploy run over 15 min.
       Re-dated 2026-12-17 from 2026-12-10 to 2026-12-31 (program-director) - bounded ssh, canary start and the rule-4
       block shipped (ADR 0119), but engines still stop in the same second, which ADR 0119 says needs its option (c).
-      Dated with that work, ENG-RELEASE-DIRS
+      Dated with that work, ENG-RELEASE-DIRS. Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - the pass is measured over deploys with several engines running, and none runs. Still exposed - engines on one host still stop in the same second, so exits pause together during a deploy. ENG-RELEASE-DIRS is the fix and carries the live tag. Both close before two engines run on one host
     check: {fn: manual, params: {}}
 
   - id: G3-PRECALL
@@ -1252,7 +1254,7 @@ findings:
     title: Default cost tables of research consumers moved to the newest cost of record, and past survivors re-read at it before any demo promotion
     owner: research-director
     severity: medium
-    due: 2027-01-15
+    due: 2027-03-31
     # 2026-12-21 (research-director ruling 2026-12-21 s.3), due kept 2026-12-23: the 're-read past survivors' half is
     # vacuous (0 survivors); the pin half keeps 2026-12-23, and moves to 2027-01-15 if W2 slips
     # 2026-12-22 research-director: W2 (ADR 0125 F6, due 12-22) has not merged; sprint3000 ENGINE_FILES still hash
@@ -1266,7 +1268,7 @@ findings:
     source: quant review 2026-12-07 F1 (defaults charge cor-2026-10-31.2 / .5 while .6 and 12-02.1 exist; about 0.02-0.08 R a trade optimistic); quant signs; autodisc bps re-pin uses the gold price of the new table's window; health WARNs until done.
       Re-dated 2026-12-17 from 2026-12-14 to 2026-12-23 (program-director) - the old pin is held by the sprint3000
       content hash, which wave W2 deletes (ADR 0125 F6, 12-22), so the repin lands the day after. No arm is promoted
-      before then
+      before then. Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - waits for wave W2, which has delivered nothing. No card is open and no arm can be promoted. Still exposed - default cost tables charge less than the newest measured cost, so a new screen would look better than it is. Until this closes, any new card names the newest signed cost version itself and never uses the default. The costs health warning stays on
     # 2026-12-27 quant: the v1 target is cor-2026-12-27.1. Not signed yet. Needs: W2 merged (sprint3000 hashes arm_costs.yaml
     # and cost_of_record.yaml); .7 signed or the fill_to_bar consumer removed; every remaining consumer shown to exclude
     # refused sparse sessions (Vantage Asia and New York) and to price gold only (this table has no other instrument; such
@@ -1288,8 +1290,9 @@ findings:
     title: d1 context seeded from a closed-bar d1 store built from the engine's minute versions (X2 block), guarded by a served-inputs-fit-memory test
     owner: ml-researcher
     severity: medium
-    due: 2027-01-08
-    source: "quant review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md): d1_slope_ema20 needs 92 daily bars by registry.COLUMN_LOOKBACKS (ADR 0104 section 4) and the engine holds about 62, so the column depends on the window start on every path; h4 atr_ratio_14_100 and vol_tercile also exceed the about 375 h4 bars held. Keep d1_slope_ema20 in served models until then, K +0; decided by rule, no OOF drop-vs-seed comparison; guard test test_served_context_inputs_fit_the_engine_memory"
+    due: 2027-03-31
+    source: "quant review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md): d1_slope_ema20 needs 92 daily bars by registry.COLUMN_LOOKBACKS (ADR 0104 section 4) and the engine holds about 62, so the column depends on the window start on every path; h4 atr_ratio_14_100 and vol_tercile also exceed the about 375 h4 bars held. Keep d1_slope_ema20 in served models until then, K +0; decided by rule, no OOF drop-vs-seed comparison; guard test test_served_context_inputs_fit_the_engine_memory. Re-dated 2026-12-31 from 2027-01-08 to 2027-03-31 (product-owner) - waits for the first model that would be served. None is served or planned. Still exposed - the daily slope input depends on where the engine's window starts, and the guard test named here is not written. A served model must not use a daily input the engine cannot hold until this closes. Now blocks a live unlock"
+    blocks_live: true
     check: {fn: manual, params: {}}
 
   - id: ENGINE-QUARANTINE-WARMSTART
@@ -1323,12 +1326,12 @@ findings:
     title: The BXL vs BXLC contrast passes parity (code checks T1-T3, O2-window checks D0-D3) before it or the worse-than-twin kill is read
     owner: quant-reviewer
     severity: high
-    due: 2027-01-15
+    due: 2027-03-31
     # 2026-12-24 quant: open. T3 passes with 4c4e592c. T1 and T2 are not written (due 2027-01-08, need no box). D0-D3 need
     # 5 replay sessions on a rebuilt box, counted only from the first engine start on a build with 4c4e592c, and the report
     # prints refused closes per leg and timeframe (equal between legs). BXL-WINDOW-HOLE closes before that report is read.
     # The bands are unchanged.
-    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R; cause never found, those rows are never evidence); re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling B), recorded before the first BXL row
+    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R; cause never found, those rows are never evidence); re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling B), recorded before the first BXL row. Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - checks D0 to D3 need 5 session days of rows from a rebuilt box, no BXL row is being written, and the G3 verdict does not use this contrast. Still exposed - tests T1 and T2 are not written, their date of 2027-01-08 is dropped, and the cause of the positive random twins was never found. T1 and T2 come first and need no box. Until all pass, no BXL edge or worse-than-twin reading is evidence. Now blocks a live unlock
     # Cycle 2026-12-17: twin_report is gone, but the box-learn arms are read against random twins on the same label path, so
     # P1-P5 still decide whether that contrast can be trusted. Not moot.
     # 2026-12-18 quant ruling B: P2 stop geometry answered by design (R = D_T = k x ATR14 on both legs); P1, P3, P4, P5 answered in
@@ -1345,6 +1348,7 @@ findings:
     # R twin/arm in [0.80, 1.25], NO_NEXT_BOX gap <= 10 pp, D2 15m twin/arm break ratio in [0.75, 1.25] with the
     # redraw share stated, D3 spread <= 0 or null touch and entry minutes <= 1% per leg and feed with a leg gap <= 0.5
     # pp; no label value of either leg printed
+    blocks_live: true
     check: {fn: manual, params: {}}
 
   - id: COHORT-SHADOW-FOLLOWUPS
@@ -1359,11 +1363,11 @@ findings:
     title: Immutable per-release directories on the brain so engines stop one at a time, not in the same second
     owner: sre
     severity: medium
-    due: 2027-01-15
+    due: 2027-03-31
     blocks_live: true
     # 2026-12-21 re-dated from 2026-12-31 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); matters only with more than one engine running
-    source: ADR 0119 option (c); trading-safety review 2026-12-07 (engine-side exits wait while every engine is down)
+    source: ADR 0119 option (c); trading-safety review 2026-12-07 (engine-side exits wait while every engine is down). Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - it matters only when more than one engine runs on a host, and none runs. Still exposed - a deploy stops every engine on the host at once, so exits wait until they are back. Closes before two engines run on one host. Keeps its live tag
     check: {fn: manual, params: {}}
 
   - id: VANTAGE-10016
@@ -1390,12 +1394,12 @@ findings:
     title: Engine writes a per-decision-close marker even with no rows, plus a health check on its freshness (co-owner data-engineer)
     owner: sre
     severity: medium
-    due: 2027-01-15
+    due: 2027-02-26
     blocks_live: true
     # 2026-12-28 kept (trading-safety review): the marker and its health check are code; only the live read needs an engine. Close it, or rule on it, before an engine starts
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); needs a running engine
-    source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows)
+    source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows). Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - the marker and its check are code and need no box, only the live read does. Still exposed - an engine can go silent for hours with no alert, as on 2026-12-02. Nothing runs today. Closes, or is ruled on, before any engine starts. Keeps its live tag
     check: {fn: manual, params: {}}
 
   - id: TIER1-CALENDAR-FAIL-CLOSED
@@ -1431,7 +1435,7 @@ findings:
     owner: ml-researcher
     severity: high
     due: 2027-01-15
-    source: plan 2026-12-11 learning-stage replacement lane 2 (ml-proposal section 5); brain 2026-12-10 rl_update published 0 with not_started, rl_targets every variant not_activated, rl_shadow 0 rows, self_retrain 0 served models for weeks, each recorded ok; rl-v1 closed 2026-12-05 but its three jobs stayed scheduled until 2026-12-11. Due at G3 (geo-v1 ACTIVE or the stage closes)
+    source: plan 2026-12-11 learning-stage replacement lane 2 (ml-proposal section 5); brain 2026-12-10 rl_update published 0 with not_started, rl_targets every variant not_activated, rl_shadow 0 rows, self_retrain 0 served models for weeks, each recorded ok; rl-v1 closed 2026-12-05 but its three jobs stayed scheduled until 2026-12-11. Due at G3 (geo-v1 ACTIVE or the stage closes). Kept 2026-12-31 (product-owner) - half of the pass holds, since no closed spec is scheduled and a test keeps it so. The other half is not met, because nothing is learning and no learning job is scheduled. The G3 read closes nothing here. After it the row stays open until a new research card schedules a learning job that writes labels and weights
     check: {fn: learning_jobs_produce, params: {}}
 
   - id: EVIDENCE-ONLY-S1B-Z1P
@@ -1533,10 +1537,10 @@ findings:
     title: A closed-market terminal stall (broker weekend maintenance) no longer fires the engine deadman as a FAIL
     owner: sre
     severity: low
-    due: 2027-01-15
+    due: 2027-03-31
     # 2026-12-21 re-dated from 2026-12-26 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); re-scoped to the PRC of any rebuilt box
-    source: scorecard 2026-12-12 gap 3; probe box terminal held ticks_many 25-45 s 09:58-10:03 UTC Sat 12-12 (8 failed ticks, recovered 10:29, deadman FAIL 10:03-10:24); same Saturday pattern 12-05 (342), none 11-28. No entry blocked, exits unaffected. Pass check = a Saturday with a terminal stall shows the deadman as WARN (market closed) not FAIL, or a ruling that the FAIL stays with its reason
+    source: scorecard 2026-12-12 gap 3; probe box terminal held ticks_many 25-45 s 09:58-10:03 UTC Sat 12-12 (8 failed ticks, recovered 10:29, deadman FAIL 10:03-10:24); same Saturday pattern 12-05 (342), none 11-28. No entry blocked, exits unaffected. Pass check = a Saturday with a terminal stall shows the deadman as WARN (market closed) not FAIL, or a ruling that the FAIL stays with its reason. Re-dated 2026-12-31 from 2027-01-15 to 2027-03-31 (product-owner) - the pass needs a Saturday stall on a rebuilt box. Still exposed - a false FAIL on a closed market, which can teach people to ignore a true one. No entry or exit is affected, so no live tag
     check: {fn: manual, params: {}}
 
   # ---------------------------------------------------------------- cycle 2026-12-17 (register pass after the focus ruling)
@@ -1617,6 +1621,7 @@ findings:
     owner: implementer
     severity: high
     due: 2027-03-31
+    blocks_live: true
     # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
     # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
     # 2026-12-21 re-dated from 2026-12-30 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
@@ -1654,10 +1659,10 @@ findings:
     title: Before a rebuilt MT5 box trades, its login reasons reach the brain, resize is scripted and each instrument's session is checked
     owner: sre
     severity: medium
-    due: 2027-01-15
+    due: 2027-02-26
     blocks_live: true
     # 2026-12-28 kept (trading-safety review): the scripted resize and the login reasons are code; only the proof needs a box
-    source: "postmortems 2026-11-04 (stale quote), 2026-11-14 (probe login, vantage resize) and 2026-11-15 (rollback). Pass, on the rebuilt box before its first entry: the terminal's login-failure reason and bridge restart count are readable on the brain; the resize or reboot runs from a tested repo script; adding an instrument checks its session against the quote read; the deploy record says whether a person or systemd restarted a service. Gated by the rebuild like BRIDGE-BIND-10013; re-date with that reason if no box exists by the due date"
+    source: "postmortems 2026-11-04 (stale quote), 2026-11-14 (probe login, vantage resize) and 2026-11-15 (rollback). Pass, on the rebuilt box before its first entry: the terminal's login-failure reason and bridge restart count are readable on the brain; the resize or reboot runs from a tested repo script; adding an instrument checks its session against the quote read; the deploy record says whether a person or systemd restarted a service. Gated by the rebuild like BRIDGE-BIND-10013; re-date with that reason if no box exists by the due date. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - the login reasons, the scripted resize and the session check are code and need no box, only the proof does. Still exposed - a rebuilt box could refuse its login or be resized by hand with no clear reason on the brain. Once the code is on main the proof moves to the rebuild. Closes before a rebuilt box makes its first entry. Keeps its live tag"
     check: {fn: manual, params: {}}
 
   - id: COHORT-EXECUTION-READ
@@ -1704,24 +1709,27 @@ findings:
     title: The nightly broker ledger compares exploration trades with the broker one by one
     owner: finance-auditor
     severity: medium
-    due: 2027-01-15
-    source: "finance-auditor 2026-12-24: every nightly report since 2026-11-24 shows 0 positions checked, so an error between two arms would not show in the balance tie-out. Pass: the report checks each exploration position against its broker deal, with a test, before a box-learn arm sends an order"
+    due: 2027-02-26
+    source: "finance-auditor 2026-12-24: every nightly report since 2026-11-24 shows 0 positions checked, so an error between two arms would not show in the balance tie-out. Pass: the report checks each exploration position against its broker deal, with a test, before a box-learn arm sends an order. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - no new trade can arrive without a box, so nothing new goes unchecked. Still exposed - the nightly report still checks 0 exploration positions, so an error between two arms would not show. The code and its test need no box. Closes before any arm sends an order. Now blocks a live unlock"
+    blocks_live: true
     check: {fn: manual, params: {}}
 
   - id: BXL-WINDOW-HOLE
     title: A BXL decision is made on a window with missing minutes, whose boxes differ from history
     owner: implementer
     severity: medium
-    due: 2027-01-08
-    source: "quant review 2026-12-24 of 4c4e592c: an 11 h hole inside the window changed the box set at 41 of 41 closes on 15m and on 1h (2014 bars), none refused. Blocks the first O2-window read and any BXL order. Progress 2026-12-24 (1bd3df35): a close with a non-stale hole of more than 60 open minutes in its window is refused for both legs, with a health WARN after 24 hours of refusals. Open: holes of 15 to 60 minutes still pass and changed the 15m boxes at 7 to 41 of 60 closes; and one unfilled hole can refuse 4h for weeks (10.4 % of closes on 2010-2017, where no broker fills holes). Pass: a quant ruling on the smallest hole each timeframe may hold, set from a count of real small holes, built with a test. Also (code review 2026-12-24, low): the refusal streak gets its own health check name so its WARN is sent even when arm_load already warns, and the read-back in level_touch._resume skips an arm that has decided a close in this process"
+    due: 2027-03-31
+    source: "quant review 2026-12-24 of 4c4e592c: an 11 h hole inside the window changed the box set at 41 of 41 closes on 15m and on 1h (2014 bars), none refused. Blocks the first O2-window read and any BXL order. Progress 2026-12-24 (1bd3df35): a close with a non-stale hole of more than 60 open minutes in its window is refused for both legs, with a health WARN after 24 hours of refusals. Open: holes of 15 to 60 minutes still pass and changed the 15m boxes at 7 to 41 of 60 closes; and one unfilled hole can refuse 4h for weeks (10.4 % of closes on 2010-2017, where no broker fills holes). Pass: a quant ruling on the smallest hole each timeframe may hold, set from a count of real small holes, built with a test. Also (code review 2026-12-24, low): the refusal streak gets its own health check name so its WARN is sent even when arm_load already warns, and the read-back in level_touch._resume skips an arm that has decided a close in this process. Re-dated 2026-12-31 from 2027-01-08 to 2027-03-31 (product-owner) - waits for a rebuilt box, the same review date as BXL-ORDERS-PRECONDITIONS. No box-break arm runs. Still exposed - holes of 15 to 60 minutes still pass and can change the boxes, and one unfilled hole can refuse 4h for weeks. Closes before the first O2-window read and before any BXL order. Now blocks a live unlock"
+    blocks_live: true
     check: {fn: manual, params: {}}
 
   - id: EVIDENCE-LATER-REFUTED
     title: An evidence reference is refused when a later trial or verdict of the same config refutes it
     owner: implementer
     severity: medium
-    due: 2027-01-15
-    source: "quant review 2026-12-24: a reference still resolves when a later standing trial of the same config_hash records a verdict that is not a pass, or when TrialRegistry.record_verdict decides stop on the cited trial. No exposure today (only GD-1 is an evaluated pass, on one trial). Pass: both refuse the reference, with tests; GD1D and GD1P still resolve on the brain registry. No new evidence row before it lands"
+    due: 2027-02-26
+    source: "quant review 2026-12-24: a reference still resolves when a later standing trial of the same config_hash records a verdict that is not a pass, or when TrialRegistry.record_verdict decides stop on the cited trial. No exposure today (only GD-1 is an evaluated pass, on one trial). Pass: both refuse the reference, with tests; GD1D and GD1P still resolve on the brain registry. No new evidence row before it lands. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - only an arm that sends could use a refuted reference, and none can send. Still exposed - a pass that a later trial refutes is still accepted as evidence. The code and its tests need no box. No new evidence row before it lands. Now blocks a live unlock"
+    blocks_live: true
     check: {fn: manual, params: {}}
 
   - id: CLOSE-RETRY-AT-OPEN
@@ -1736,9 +1744,9 @@ findings:
     title: The kill switch's quote read of a symbol without a book cannot hold up the next pass's exits
     owner: implementer
     severity: medium
-    due: 2027-01-15
+    due: 2027-02-26
     blocks_live: true
-    source: "trading-safety re-review of 914eb686, 2026-12-26: the read runs after every book's exits, but a hanging one can still delay the next pass by about 12 s (bridge timeout plus its hold), and the backoff is per book, so several symbols can hang in successive passes. It needs a whole-account kill, a market-closed symbol without a book and a hanging read; broker stops still rest, and the account refresh has the same exposure. Pass: the read uses its own bridge client with a 1 s timeout and one attempt (broker_depth.py is the precedent), the backoff is shared per symbol across books, with a test, before an engine with several books starts"
+    source: "trading-safety re-review of 914eb686, 2026-12-26: the read runs after every book's exits, but a hanging one can still delay the next pass by about 12 s (bridge timeout plus its hold), and the backoff is per book, so several symbols can hang in successive passes. It needs a whole-account kill, a market-closed symbol without a book and a hanging read; broker stops still rest, and the account refresh has the same exposure. Pass: the read uses its own bridge client with a 1 s timeout and one attempt (broker_depth.py is the precedent), the backoff is shared per symbol across books, with a test, before an engine with several books starts. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - it needs a running engine with several books, and none runs. Still exposed - a hanging quote read can delay the next pass of exits by about 12 s. The code and its test need no box. Closes before an engine with several books starts. Keeps its live tag"
     check: {fn: manual, params: {}}
 
   - id: CLOSE-RETRY-PER-BOOK
@@ -1779,9 +1787,9 @@ findings:
     title: An account cannot turn adaptive while the limits job has no volatility input
     owner: implementer
     severity: medium
-    due: 2027-01-15
+    due: 2027-02-26
     blocks_live: true
-    source: "late code review of PR 671, 2026-12-26: with ATR15 gone the per-trade volatility factor is 1 where a known high ATR15 gave 0.5, so an adaptive account could risk more per trade in a volatile market than before (caps stay at their floors, never above base risk; ADR 0031 discloses it). No enabled account is adaptive. The late quant and trading-safety reviews add conditions before un-parking: the hold also covers a missing cost ratio (today it holds only when no bars are given at all, problem no_cost_input; bars that are stale, empty or in error, or too few fills, still give no ratio and no hold), a strategy's risk stays at its last value while an input is missing, a volatility input carries its date, source and coverage with the 358-day and 9-day rules restored in ADR 0031 and checked in code, and the ADR no longer says a cut strategy recovers up to 5 days sooner (measured far longer, still at or below base). Pass: adaptive mode is refused, not only warned about, without a volatility input, with a test, before any account leaves probe_only"
+    source: "late code review of PR 671, 2026-12-26: with ATR15 gone the per-trade volatility factor is 1 where a known high ATR15 gave 0.5, so an adaptive account could risk more per trade in a volatile market than before (caps stay at their floors, never above base risk; ADR 0031 discloses it). No enabled account is adaptive. The late quant and trading-safety reviews add conditions before un-parking: the hold also covers a missing cost ratio (today it holds only when no bars are given at all, problem no_cost_input; bars that are stale, empty or in error, or too few fills, still give no ratio and no hold), a strategy's risk stays at its last value while an input is missing, a volatility input carries its date, source and coverage with the 358-day and 9-day rules restored in ADR 0031 and checked in code, and the ADR no longer says a cut strategy recovers up to 5 days sooner (measured far longer, still at or below base). Pass: adaptive mode is refused, not only warned about, without a volatility input, with a test, before any account leaves probe_only. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - it matters only when an account leaves probe-only, and none may (ADR0031-PROBE-FLIP-GATE). Still exposed - adaptive mode without a volatility input is held at its floors and warned about, but not refused. The code and its test need no box. Closes before any account leaves probe-only. Keeps its live tag"
     check: {fn: manual, params: {}}
 
   - id: CYCLE-SIGNIN-EXPIRY
@@ -1886,9 +1894,9 @@ findings:
     title: An exit step that failed once is retried at each base close, not only at its own next close
     owner: implementer
     severity: medium
-    due: 2027-01-15
+    due: 2027-02-26
     blocks_live: true
-    source: "trading-safety review 2026-12-27: with EXIT-FAULT-ESCALATION one brief raise in a step that runs only at a 1h, 4h or 1d close blocks the whole account until that step's next close. Pass: the failed step is retried for that position at each following base close, never cleared by time alone; blackout re-score failures, a scale-out out of retries and a runner with unknown terms are named faults. Exit policies are done (EXIT-SKIPPED-ON-FAILED-READ, 2026-12-27); still open from that review: a runner trail (exploration._trail_runners) and a geo trail (geo_serve.trail) whose positions read fails are skipped with no fault, up to a day on a 1d arm; a stop move fault never ends where the broker stores stops on a coarser tick than the engine's digits (compare within half a tick); the Friday tighten rounds to 2 decimals on every symbol (weekend_lane.weekday_rule), which on a 5-digit FX book can put the stop past the price: use price_digits, to the safe side; one test that fails each broker read in turn at a base close and asserts every exit fires no later than in a clean run. Before any arm with a policy or trail of 1h or slower sends orders"
+    source: "trading-safety review 2026-12-27: with EXIT-FAULT-ESCALATION one brief raise in a step that runs only at a 1h, 4h or 1d close blocks the whole account until that step's next close. Pass: the failed step is retried for that position at each following base close, never cleared by time alone; blackout re-score failures, a scale-out out of retries and a runner with unknown terms are named faults. Exit policies are done (EXIT-SKIPPED-ON-FAILED-READ, 2026-12-27); still open from that review: a runner trail (exploration._trail_runners) and a geo trail (geo_serve.trail) whose positions read fails are skipped with no fault, up to a day on a 1d arm; a stop move fault never ends where the broker stores stops on a coarser tick than the engine's digits (compare within half a tick); the Friday tighten rounds to 2 decimals on every symbol (weekend_lane.weekday_rule), which on a 5-digit FX book can put the stop past the price: use price_digits, to the safe side; one test that fails each broker read in turn at a base close and asserts every exit fires no later than in a clean run. Before any arm with a policy or trail of 1h or slower sends orders. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - it needs an open position on a running engine, and there is neither. Still exposed - a failed 1h, 4h or 1d exit step waits for its own next close, and a runner or geo trail can be skipped with no fault for up to a day. The code and its tests need no box. First in line of the engine safety rows. Closes before any arm with a policy or trail of 1h or slower sends. Keeps its live tag"
     check: {fn: manual, params: {}}
 
   - id: CALENDAR-LAST-COPY-WINS
@@ -1937,8 +1945,9 @@ findings:
     title: A trade the broker closed while its book was removed is still recorded
     owner: implementer
     severity: medium
-    due: 2027-01-15
-    source: "gold-only change 2026-12-28: when the engine starts without a book and the broker no longer holds its position, state/books/<account>/orders_<store>.json is never read again, so the close is neither recorded nor logged (exits are not affected: a position still held opens a wind-down book). Pass: an engine start names every stored open trade without a book and records its close from the broker deals, and does the same for unresolved sending, closing and records_lost rows, with a test; and the one existing case settled (brain read 2026-12-28: of the stored former-book files only the icm-probe XBRUSD one holds an open trade, last written 2026-11-04, which is the stale ledger row). Before any engine starts"
+    due: 2027-02-26
+    source: "gold-only change 2026-12-28: when the engine starts without a book and the broker no longer holds its position, state/books/<account>/orders_<store>.json is never read again, so the close is neither recorded nor logged (exits are not affected: a position still held opens a wind-down book). Pass: an engine start names every stored open trade without a book and records its close from the broker deals, and does the same for unresolved sending, closing and records_lost rows, with a test; and the one existing case settled (brain read 2026-12-28: of the stored former-book files only the icm-probe XBRUSD one holds an open trade, last written 2026-11-04, which is the stale ledger row). Before any engine starts. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - it acts only at an engine start, and none is planned. Still exposed - a trade the broker closed while its book was removed is neither recorded nor logged, and one such trade is on file. The code and its test need no box. Closes before any engine starts. Now blocks a live unlock"
+    blocks_live: true
     check: {fn: manual, params: {}}
 
   - id: WIND-DOWN-MULTI-SYMBOL
@@ -1980,4 +1989,4 @@ findings:
     severity: low
     due: 2027-01-31
     source: "monthly review work 2026-12-28: from January every reclaimed account reads no_data and is flagged each month, and a standing flag hides a new one. December is flagged for 2026-12-21 to 12-31, correctly. Pass: a dated ruling, and the review follows it without ever reading reconciled from missing days"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-31, evidence: "docs/finance/ruling-2026-12-31-reclaimed-accounts.md, built in goldbot/ops/monthly_reclaim.py with tests/test_monthly_reclaim.py: a month without a broker box reads not tied out, raises no flag only when all nine conditions hold, and never reads reconciled. December stays flagged. First used by the January review on 2027-02-01"}}
