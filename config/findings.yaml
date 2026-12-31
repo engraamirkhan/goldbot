@@ -1303,7 +1303,7 @@ findings:
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a crash test
     # of the warm start, actionable without a box
     source: "quant and data-engineer review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md What remains 3): move_rows writes the quarantine copy before it rewrites the table; the snapshot drops a version still in its table, the engine's warm start (engine/history.py) does not read bars_quarantine at all"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-31, evidence: "goldbot/engine/history.py _read_minutes: every stored 1m read of the engine leaves out the versions bars_quarantine names, so a crash inside move_rows cannot feed one; an unreadable quarantine refuses entries and leaves exits running. Trading-safety and quant GO at the reviewed commit after one NO-GO each (tests/test_engine_quarantine_warm_start.py). Left over: QUARANTINE-KEY-COLLISION, WARMSTART-CUTOVER-LOST"}}
 
   - id: BOXLEARN-V2-PREFLIGHT
     title: The box-learn-v2 read passes a full preflight in its own environment before anything is booked
