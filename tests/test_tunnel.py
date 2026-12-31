@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -76,7 +77,7 @@ def _show(unit: str, state: str = "activating", restarts: int = 106045, since_s:
             f"UnitFileState={enabled}\nActiveEnterTimestampMonotonic={int(since_s * 1e6)}\n")
 
 
-def _lines(tmp_path: Path, text: str, **kw: object) -> dict[str, health.Check]:
+def _lines(tmp_path: Path, text: str, **kw: Any) -> dict[str, health.Check]:
     ctx = make_ctx(tmp_path, tunnel_reader=lambda: T.parse(text, 1000.0), **kw)
     return {c.name: c for c in T.check_tunnel(ctx) or []}
 
