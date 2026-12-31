@@ -253,3 +253,12 @@ No account is affected while the ADR is parked.
 
 **Condition to un-park, added:** a cost input. Either the label bars reach the window again, or quant signs a new
 definition on the broker's feed (conditions B1-B9 of the ruling). `limits_coverage` WARNs until both inputs are there.
+
+## Absent closed trades 2026-12-31 (finding CLOSED-TRADES-ABSENT)
+
+Run 1 above was fed no demo trades and nothing said so. `decide_account` now asks `goldbot/ops/closed_evidence.py` why
+the record holds nothing. An account that never closed a trade is decided as before. When another record shows closes,
+when the record holds fewer trades than a broker-ledger report once counted, or when aux.db cannot be read, every limit
+is held at its floor (`held_at_floor`) with one dq_event `closed_trades_absent` per decision. The trades still in the
+record are then given to `step` as the shadow trades are: they may tighten, never loosen. No frozen rule changes. A
+replay on such a state folder shows the problem on every day.

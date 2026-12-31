@@ -1,0 +1,5 @@
+id: R214
+requirement: '"Fail closed: missing/corrupt evidence or unreadable table -> floors + dq_event" (ADR 0031), for a closed-trade record that is absent (finding CLOSED-TRADES-ABSENT): an account that never closed a trade is no fault; closes that only another record shows, or a record that lost trades, hold every limit at its floor and raise one `closed_trades_absent` dq_event per decision, and the trades left may only tighten; an engine start on a lost record raises one and blocks nothing'
+status: implemented
+code: goldbot/ops/closed_evidence.py (`record_gap`, `lost_note`); goldbot/ops/limits_job.py `decide_account`; goldbot/ops/limits_replay.py; goldbot/engine/closed_record.py `read_at_start`; goldbot/ops/ledger.py `LedgerReport.records`
+test: tests/test_closed_trades_absent.py::test_the_controller_holds_and_raises_one_event_when_the_closes_are_in_another_record; ::test_a_new_account_without_a_close_raises_no_absence_event; ::test_the_trades_left_of_a_lost_record_can_cut_a_strategy_but_never_raise_one; ::test_an_engine_start_on_a_lost_record_stores_one_event_and_blocks_nothing; ::test_every_report_names_a_lost_record_instead_of_an_empty_one

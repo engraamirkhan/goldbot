@@ -2290,6 +2290,11 @@ minimum days, trades per broker) must be signed off by you before the first pape
 that, never to pass a gate. The paper and live record is `state\closed_trades.jsonl`; until the engine writes it,
 the paper and live items read "not met".
 
+**`closed-trade record lost`** (health `stop_rule` or the broker reconciliation WARNs, dq_event `closed_trades_absent`):
+an account's `closed_trades_<account>.jsonl` holds fewer trades than the broker ledger once counted. Take the file from
+the last backup that has the trades (`goldbot.ops.backup`, restored into an empty folder). With the engine stopped,
+append its lines to the file in `state`: a position that is in it twice is counted once. The warning clears by itself.
+
 **Stop rule.** `gates` and the health check `stop_rule` also evaluate the design's stop rule: after 18 months of
 paper plus live, more than 500 pooled trades with the lower 90% confidence bound on expectancy still below zero, or
 any single trade losing more than the weekly cap (5% of equity). A breach makes health FAIL with
