@@ -16,7 +16,10 @@ Design rules (ADR 0031, quoted):
   and the paid swap. Only shadow trades the version would have taken, of versions that went live.
 * "Fail closed: missing/corrupt evidence or unreadable table → floors + dq_event." An engine file that is missing,
   stale or without a usable equity and high-water mark, or a demo trade without a net R, gives no evidence: the
-  controller gives the floors and the dq_event (dq_events table, source `adaptive_limits`).
+  controller gives the floors and the dq_event (dq_events table, source `adaptive_limits`). An account whose
+  closed trades are missing from the record, or cannot be shown not to be (ops/closed_evidence.py), is held at the
+  floors with the dq_event `closed_trades_absent`, as is one with unreadable lines: the trades left still cut a
+  strategy (`LimitBounds.no_rise`). An account that never closed a trade is not a fault.
 * Accounts: only a demo account with the owner's ceilings (`risk_overrides`, ADR 0032) and `risk.adaptive_limits` on.
   Every other account trades its defaults (StaticController) and is not evaluated.
 
@@ -364,6 +367,7 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
     0031 is parked) every limit stays at its floor, whatever the fills say (trading-safety 2026-12-25)."""
     from goldbot.engine.shadow import ShadowBook
     from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
+    from goldbot.ops.closed_evidence import ABSENT, record_gap
     from goldbot.ops.cost_imputation import CostImputer
     from goldbot.ops.cost_ratio import MAX_BAR_LAG_DAYS
     from goldbot.ops.gates_phase import load_closed_trades
@@ -375,8 +379,7 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
     problems: list[str] = []
     freezes = strategy_freezes(models)
     trades, err = load_closed_trades(state_dir)
-    if err:
-        problems.append("closed_trades_unreadable")
+    gap = record_gap(state_dir, trades, acc.account_id)
     imputer = CostImputer.from_state(state_dir, settings)
     demo, bad = demo_evidence(trades, acc.account_id, imputer, freezes, as_of)
     problems += bad
@@ -413,8 +416,15 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
         # strategy not yet cut would be sized at the base again, looser than its own fills allow (ADR 0039)
         problems += absent
         bounds = bounds.held_at_floor()
+    if err:                                  # the lines that can be read still cut (trading-safety N1), nothing rises
+        problems.append("closed_trades_unreadable")
+        bounds = bounds.without_rise()
     if problems:
         dq("adaptive_limits_evidence_missing", f"{acc.account_id}: {', '.join(problems[:10])}")
+    if gap is not None and gap.absent:       # its own event, once per decision; never read as "no trade yet"
+        dq(ABSENT, f"{gap.detail}: every limit held at its floor")
+        problems.append(f"{ABSENT}:{gap.state}")
+        bounds = bounds.without_rise()
     ctl = AdaptiveController(state_dir, bounds, dq=dq, clock=lambda: now_ns)
     before = _changes(ctl, acc.account_id)
     # no Evidence: the floors for the decision day and the controller's own dq_event, never a guess

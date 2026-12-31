@@ -256,6 +256,7 @@ def check_stop_rule(ctx: HealthContext) -> Check:
     weekly cap. The FAIL is the whole action: the alert loop tells the owner once, and the health CLI exits 1. It does
     not halt, close or resize anything (the RiskGate's own caps are unchanged); stopping is the owner's /halt."""
     from goldbot.ops import gates_phase as gp
+    from goldbot.ops.closed_evidence import record_errors
     if ctx.settings is None:
         return _skipped("stop_rule", "settings do not load")
     trades, err = gp.load_closed_trades(ctx.state_dir)
@@ -267,9 +268,9 @@ def check_stop_rule(ctx: HealthContext) -> Check:
         return Check(name="stop_rule", status="fail",
                      reason=("STOP RULE BREACHED: the design says the project stops; send /halt to stop entries. Nothing "
                              "was halted automatically (RiskGate caps still apply). " + "; ".join(s.reasons))[:600])
-    problems = "; ".join(e for e in (err, perr) if e)
+    problems = "; ".join([*record_errors(ctx.state_dir, trades, err), *([perr] if perr else [])])
     if problems:
-        return Check(name="stop_rule", status="warn", reason=f"record partly unreadable ({problems}); {s.detail}"[:400])
+        return Check(name="stop_rule", status="warn", reason=f"record incomplete ({problems}); {s.detail}"[:400])
     return Check(name="stop_rule", status="ok", reason=s.detail)
 
 

@@ -12,7 +12,14 @@ of the ten cohort arms breached the rule. ADR 0095 implied an exception for them
 compliance cost to ordinary demo result by 2027-01-15 (finding BREACH-BOOKING-RECLASSIFY). No account total changes. The
 text below stands as written on 2026-12-24, with dated corrections.
 
+**Corrected 2026-12-31: the move is done. All 203 trades are now booked as ordinary demo result (learning cohort), and the
+rule-compliance cost of these arms is nil.** Reason: the ruling above found that they were allowed. Only the class
+changed: the trades, their results, both account totals and the tie-out are the same as before. The 203 were counted
+again from the source records on 2026-12-31, arm by arm, and match the table below. The result is still a loss after costs.
+
 ## What was breached
+
+*Corrected 2026-12-31: nothing was breached. The table lists allowed orders; its figures stand.*
 
 EVIDENCE-ONLY-ORDERS: no broker fill from any arm without a history or confirm pass, nor from any random control. In
 force from 2026-11-24.
@@ -29,6 +36,9 @@ Every order was the minimum lot, and every position is closed. The gains are not
 small, and neither arm beat its random twin in the rulings of 2026-12-14.
 
 ## How it is booked
+
+*Corrected 2026-12-31: every line, loss or gain, is ordinary demo result. The first point below no longer applies. The other
+two stand, with "the breach" read as "these trades".*
 
 - The losing lines are booked as a rule-compliance cost. The gains are shown beside them and do not reduce the cost,
   because those orders were not allowed either.

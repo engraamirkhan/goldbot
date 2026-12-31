@@ -5,6 +5,26 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- An absent closed-trade record is told apart from a new account (finding CLOSED-TRADES-ABSENT).
+  `ops/closed_evidence.record_gap` reads aux.db: `no_close_yet` (nothing shows a close: silent), `elsewhere` (closes
+  only in the exploration or probe ledger, or a broker close by id that no record holds), `lost` (fewer trades up to a
+  broker-ledger report than its new `records` count: later closes never hide it, and a second run the same day keeps
+  the count) and `unknown` (aux.db absent, without its ledger tables or unreadable). On the last three the limits job
+  holds every limit at its floor with one `closed_trades_absent` dq_event per decision; the trades left still cut and
+  latch the A1 stop, and nothing rises (`LimitBounds.no_rise`). An unreadable line is held the same way, so it no
+  longer switches off the cut of a losing strategy. The replay names it on every day, so its snapshot must include
+  aux.db. An engine start stores one event for `lost`, shows one warning for `unknown` (none without an aux.db), waits
+  about a second at most on a locked aux.db and blocks nothing. `stop_rule` and the broker ledger WARN, and the gate,
+  monthly, performance, digest and fill-count reports name a lost record or a ledger report that cannot be read, beside
+  any unreadable line. The dashboard's trade screens are unchanged.
+- Monthly review, accounts whose broker box is gone (docs/finance/ruling-2026-12-31-reclaimed-accounts.md, finding
+  MONTHLY-RECLAIMED-ACCOUNTS; goldbot/ops/monthly_reclaim.py): the month of the loss stays unreconciled and flagged, and names the
+  record. A later full month reads "not tied out: broker box gone ..., last balance read ..., not verified since" and raises no flag, but
+  only for a demo account and only when all nine conditions hold; the first that fails is named and flags.
+- Behaviour change: with such an account the title says "ok, 0 of 3 accounts tied out", never a bare "ok". The March, June, September and
+  December reviews raise one flag for all of them together. A rebuilt box ties from the last read before the loss, and the verdict says so.
+- Register: 21 rows due 2027-01-08 to 01-15 that need a rebuilt box, a live engine or a later wave moved to 2027-02-26 or 2027-03-31, each
+  with what stays exposed. Nine more rows now block a live unlock.
 - COHORT-EXECUTION-READ: `scripts/research/cohort_execution_read.py` is the cohort's one execution read, written from
   `docs/research/note-2026-12-24-g3-cohort-basis.md` before any result was seen. The default mode prints row counts only and
   cannot print a measured value. Run it on a settled snapshot of aux.db plus the account's `exit_fills`.

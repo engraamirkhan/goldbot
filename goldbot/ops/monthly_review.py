@@ -34,7 +34,8 @@ month is a no-op, whatever was fixed since: an operator rebuilds one with `goldb
   (each row's P&L is rounded to the penny, an error of at most half a penny with no sign bias, so the month's sum
   spreads as the square root of the count: a linear allowance at thousands of learning trades a month would hide
   real money): it
-  FLAGS the review and never passes. So does a month with no snapshot to tie out (`no_data`), a trading day
+  FLAGS the review and never passes. So does a month with no snapshot to tie out (`no_data`; the one exception, a demo
+  account whose broker box is recorded as gone, is not a pass either: goldbot/ops/monthly_reclaim.py), a trading day
   the two snapshots do not span (`uncovered_days`: a broker host gone before the month's end), a daily ledger report
   that failed in the month, a login or currency change between the two reads, a baseline deal inside the window, a
   record in another currency than the account's, a learning close without a recorded P&L, a trade ledger that cannot
@@ -86,12 +87,14 @@ from goldbot.data.timeutil import epoch_ns
 from goldbot.db.bookkeeping import load_jobs
 from goldbot.db.connection import Database
 from goldbot.db.repo import RecordRepo
-from goldbot.ops import ledger
+from goldbot.ops import ledger, monthly_reclaim
 from goldbot.ops.alert_log import ENDED
 from goldbot.ops.gates_phase import ClosedTrade, load_closed_trades
 from goldbot.ops.learning_ledger import LearningClose, closed_learning_trades, recorded_keys, unpriced_closes
 from goldbot.ops.limits_job import queue_notice
+from goldbot.ops.monthly_reclaim import BoxGone
 from goldbot.ops.monthly_report import AccountMonth, build_monthly_report, money, read_learning
+from goldbot.ops.reclaim import Reclaim
 from goldbot.ops.report_days import DAY_BOUNDARY, month_days
 from goldbot.ops.scheduler import JobState, schedule_of
 from goldbot.research.daily_review import scrub
@@ -100,6 +103,7 @@ from goldbot.telegram.entry_text import account_name
 log = logging.getLogger("goldbot.monthly_review")
 
 NOTICE_ROLE = "monthly_review"
+UNCOVERED = "the balance snapshots do not cover"
 TieStatus = Literal["reconciled", "unreconciled", "no_data"]
 
 
@@ -130,6 +134,10 @@ class MonthTieOut(FrozenRecord):
     ledger_fail_days: int = 0                      # ... of which FAILed (RC-9 or RC-8)
     reasons: list[str] = []                        # why it is not reconciled (no amounts: they go to the issue)
     notes: list[str] = []
+    # a full month without the account's broker box (goldbot/ops/monthly_reclaim.py): status `no_data`, not a flag
+    box_gone: BoxGone | None = None
+    # the opening read, when trading days lie between it and the 1st (a rebuilt box): the verdict names it
+    gap_from: UtcTimestamp | None = None
 
 
 class AccountReview(FrozenRecord):
@@ -218,6 +226,17 @@ def month_window(month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
 
 
 # ---------------------------------------------------------------------------------------------- tie-out
+def _full_closures(*years: int) -> set[Any]:
+    return {d for y in set(years) for d, c in cme_metals_holidays(y).items() if c.kind == "full"}
+
+
+def _gap_before(opening: pd.Timestamp, start: pd.Timestamp) -> bool:
+    """A trading day lies between the opening read and the month's 1st (the days the month's own cover leaves out)."""
+    first = opening.normalize() + pd.Timedelta(days=int(opening.hour >= 22))
+    shut = _full_closures(opening.year, start.year)
+    return any(d.dayofweek < 5 and d.date() not in shut for d in pd.date_range(first, start, freq="D", inclusive="left"))
+
+
 def uncovered_days(opening: pd.Timestamp, closing: pd.Timestamp, start: pd.Timestamp,
                    end: pd.Timestamp) -> list[pd.Timestamp]:
     """The month's trading days (UTC dates) outside the two balance reads, wholly or in part: up to the opening read's day
@@ -225,9 +244,8 @@ def uncovered_days(opening: pd.Timestamp, closing: pd.Timestamp, start: pd.Times
     22:00 UTC. Weekends and CME full closures (Good Friday, 25 December, 1 January) are no gap: whatever a missed read
     leaves out there lies between this closing read and the next month's opening, which are the same snapshot."""
     days = pd.date_range(start, end, freq="D", inclusive="left")
+    shut = _full_closures(start.year, opening.year, closing.year)
     first_after = closing.normalize() + pd.Timedelta(days=int(closing.hour >= 22))
-    shut = {d for y in {start.year, opening.year, closing.year} for d, c in cme_metals_holidays(y).items()
-            if c.kind == "full"}
     return [d for d in days if (d >= first_after or start <= opening and d <= opening) and d.dayofweek < 5
             and d.date() not in shut]
 
@@ -259,7 +277,7 @@ def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str
                            reasons=["no broker balance snapshot to tie out at both ends of the month", *reasons])
     if gap := uncovered_days(opening.ts_utc, closing.ts_utc, start, end):
         span = f"{gap[0]:%Y-%m-%d}" + (f" to {gap[-1]:%Y-%m-%d}" if len(gap) > 1 else "")
-        reasons.append(f"the balance snapshots do not cover {span} ({len(gap)} trading day{'s' if len(gap) != 1 else ''})")
+        reasons.append(f"{UNCOVERED} {span} ({len(gap)} trading day{'s' if len(gap) != 1 else ''})")
     ccy = closing.currency
     if opening.currency != closing.currency:
         reasons.append("the account currency changed in the month")
@@ -307,7 +325,38 @@ def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str
                        to_utc=closing.ts_utc, opening=opening.balance, closing=closing.balance, trade_pnl=round(pnl, 2),
                        trades=n_trades, learning_trades=len(learn), deposits=round(deps, 2), withdrawals=round(wds, 2),
                        adjustments=round(adj, 2), difference=round(diff, 2), tolerance=round(tol, 2),
-                       ledger_days=len(reports), ledger_fail_days=fails, reasons=reasons, notes=notes)
+                       ledger_days=len(reports), ledger_fail_days=fails, reasons=reasons, notes=notes,
+                       gap_from=opening.ts_utc if _gap_before(opening.ts_utc, start) else None)
+
+
+def with_reclaim(t: MonthTieOut, db: Database, state_dir: Path, account_id: str, month: str, *, mode: str | None,
+                 records: dict[str, Reclaim] | None, trades: list[ClosedTrade], learning: list[LearningClose],
+                 unpriced: list[LearningClose], open_rows: list[monthly_reclaim.OpenRow] | None,
+                 sources_ok: bool) -> MonthTieOut:
+    """`t` with the reclaim record read into it (ruling 2026-12-31): the month of the reclaim names the record in its
+    reason and stays unreconciled; a later month without the box reads `box_gone` when every condition holds."""
+    start, end = month_window(month)
+    record = (records or {}).get(account_id)
+    snaps = ledger.snapshots(db, account_id)
+    notes, reasons = list(t.notes), list(t.reasons)
+    if record is not None and record.marked < end and any(s.ts_utc > record.marked for s in snaps):
+        notes.append(monthly_reclaim.STILL_STANDING)
+    if t.status == "no_data":
+        name = account_name(account_id)
+        exits = [*(x.exit_utc for x in trades if x.account_id == account_id),
+                 *(c.exit_utc for c in [*learning, *unpriced] if c.account == name)]
+        gone, why, more = monthly_reclaim.judge(
+            state_dir=state_dir, account_id=account_id, mode=mode, records=records, snaps=snaps, start=start,
+            ledger_days=t.ledger_days, events=monthly_reclaim.event_times(db, account_id, exits), open_rows=open_rows,
+            sources_ok=sources_ok)
+        return t.model_copy(update={"box_gone": gone, "notes": [*notes, *more],
+                                    "reasons": [] if gone else [*reasons, *([why] if why else [])]})
+    if t.status == "unreconciled" and records is None:
+        reasons.append(monthly_reclaim.UNREADABLE)
+    if record is not None and start <= record.marked < end:
+        reasons = [f"{x}; broker box recorded as gone on {record.marked:%Y-%m-%d}" if x.startswith(UNCOVERED) else x
+                   for x in reasons]
+    return t.model_copy(update={"notes": notes, "reasons": reasons})
 
 
 # ---------------------------------------------------------------------------------------------- spend, K, reliability
@@ -423,14 +472,23 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
     modes = _account_modes()
     # a month first reviewed as another mode stays that mode: an id that is demo today does not publish its live months
     modes |= {n: a.mode for n, a in first_by.items() if a.mode and (a.mode != "demo" or n not in modes)}
-    accounts = [AccountReview(account_id=a, report=by_acc.get(a), mode=modes.get(a),
-                              tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced))
+    records, open_rows = monthly_reclaim.read_records(sd), monthly_reclaim.read_open_rows(sd)
+
+    def tied(a: str) -> MonthTieOut:
+        return with_reclaim(tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced), db, sd, a, month,
+                            mode=modes.get(a), records=records, trades=trades, learning=rows, unpriced=unpriced,
+                            open_rows=open_rows, sources_ok=not learn_errors)
+
+    accounts = [AccountReview(account_id=a, report=by_acc.get(a), mode=modes.get(a), tie_out=tied(a))
                 for a in sorted(set(first_by or account_ids) | set(by_acc))]
     first = rebuild_of or MonthlyReview(month=month, as_of_utc=now, status="ok")
     budget = first.trials or trial_budget(settings, trials, month)
     rel = first.reliability or reliability(db, settings, month, now)
     flags = [f"{account_name(a.account_id)}: balance {a.tie_out.status.replace('_', ' ')} ({'; '.join(a.tie_out.reasons)})"
-             for a in accounts if a.tie_out.status != "reconciled"]
+             for a in accounts if a.tie_out.status != "reconciled" and a.tie_out.box_gone is None]
+    if late := monthly_reclaim.reminder(month, {account_name(a.account_id): a.tie_out.box_gone for a in accounts
+                                                if a.tie_out.box_gone is not None}):
+        flags.append(late)
     if rel.failing:
         flags.append(f"{len(rel.failing)} scheduler job{'s' if len(rel.failing) != 1 else ''} failing: "
                      + ", ".join(rel.failing))
@@ -490,12 +548,25 @@ def _learning_share(a: AccountReview) -> str:
 
 
 def _verdict(t: MonthTieOut) -> str:
+    if t.box_gone is not None:
+        return monthly_reclaim.gone_text(t.box_gone)
+    if t.status == "reconciled" and t.gap_from is not None:
+        return f"reconciled from {t.gap_from:%Y-%m-%d} (no broker reads in between)"
     return {"reconciled": "reconciled", "unreconciled": "UNRECONCILED", "no_data": "UNRECONCILED (no data)"}[t.status]
+
+
+def _headline(r: MonthlyReview, ok: str) -> str:
+    """The verdict in the title: a month with a "box gone" account says how many tied out, never a bare "ok"."""
+    head = "FLAGGED" if r.flags else ok
+    if all(a.tie_out.box_gone is None for a in r.accounts):
+        return head
+    tied = sum(a.tie_out.status == "reconciled" for a in r.accounts)
+    return f"{head}, {tied} of {len(r.accounts)} accounts tied out"
 
 
 def format_message(r: MonthlyReview) -> str:
     """The owner's Telegram message: amounts in the account currency, no login or host."""
-    lines = [f"goldbot monthly review · {_name(r.month)} (UTC month) · {'FLAGGED' if r.flags else 'OK'}"]
+    lines = [f"goldbot monthly review · {_name(r.month)} (UTC month) · {_headline(r, 'OK')}"]
     if r.earlier:
         lines.append(f"Rebuilt {r.as_of_utc:%Y-%m-%d %H:%M} UTC; replaces the review of "
                      f"{r.earlier[-1].as_of_utc:%Y-%m-%d %H:%M} UTC (kept in the record)")
@@ -508,10 +579,15 @@ def format_message(r: MonthlyReview) -> str:
             lines.append(f"  Balance {money(t.opening, ccy, sign=False)} -> {money(t.closing, ccy, sign=False)}: "
                          f"{_verdict(t)} (difference {money(t.difference, ccy)}, tolerance "
                          f"{money(t.tolerance or 0.0, ccy, sign=False)})")
+        elif t.box_gone is not None:
+            last = money(t.box_gone.last_balance, t.box_gone.currency, sign=False)
+            lines.append(f"  Balance {last}: {_verdict(t)}")
         else:
             lines.append(f"  Balance: {_verdict(t)}")
         if t.reasons:
             lines.append("  Why: " + "; ".join(t.reasons))
+        if monthly_reclaim.STILL_STANDING in t.notes:
+            lines.append(f"  Note: {monthly_reclaim.STILL_STANDING}")
     lines += _common(r)
     lines += [f"Flag: {f}" for f in r.flags]
     return scrub("\n".join(lines))
@@ -525,9 +601,10 @@ def issue_title(month: str) -> str:
 def format_issue(r: MonthlyReview, label: str) -> tuple[str, str]:
     """(title, body) for the public issue: returns, R, counts, verdicts; never a balance, a login or a host. An account
     that is not known to be demo shows its tie-out verdict only (the owner's real-money results are private)."""
-    title = f"{issue_title(r.month)} {'FLAGGED' if r.flags else 'ok'}"
+    title = f"{issue_title(r.month)} {_headline(r, 'ok')}"
     lines = [f"Monthly review of {_name(r.month)} (UTC calendar month; the performance figures use opportunity days, "
-             f"{r.day_boundary}). Generated {r.as_of_utc:%Y-%m-%d %H:%M} UTC by the `monthly_review` job.", "",
+             f"{r.day_boundary}). Generated {r.as_of_utc:%Y-%m-%d %H:%M} UTC by the `monthly_review` job.",
+             f"Result: {_headline(r, 'ok')}.", "",
              "Reviewers (docs/process/review-cadence.md): finance-auditor, CFO, CTO. Close this issue once every flag "
              "has an owner.", "", "| Account | Month | Balance tie-out |", "|---|---|---|"]
     for a in r.accounts:
@@ -695,7 +772,7 @@ __all__ = ["AccountReview", "MonthTieOut", "MonthlyReview", "Reliability", "Spen
            "build_monthly_review", "format_issue", "format_message", "issue_sink", "issue_title", "load_review",
            "market_minutes", "month_window", "outbox_path", "post_issue", "reliability", "review_month",
            "run_monthly_review", "send_review", "spend", "store_review", "summary", "tie_out", "trial_budget",
-           "uncovered_days"]
+           "uncovered_days", "with_reclaim"]
 
 
 if __name__ == "__main__":  # pragma: no cover

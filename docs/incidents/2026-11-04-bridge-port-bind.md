@@ -78,7 +78,7 @@ the bridge with it, because that is what the 08:53 script does. No log confirms 
 | Tests that hold a real port: `test_a_held_port_is_retried_with_bounded_backoff_then_exits_loudly`, `test_the_bind_succeeds_once_the_old_process_lets_go` | test | tests/test_bridge_bind.py | shipped (`1830bec4`); 5 of 5 pass on 2026-12-24, on macOS, not under Wine |
 | A deploy that changes no bridge file restarts no bridge; one that does is refused Mon-Fri 07:00-21:00 UTC unless `--now` | check | goldbot-deploy.sh, ADR 0094 | shipped (`41217456`, SRE-DEPLOY-HOURS). The first half would have avoided this restart |
 | Port-held steps for the operator | runbook | docs/RUNBOOK.md "Bridge port held" | shipped (`c7741904`) |
-| Canary box first, bounded ssh, trading check per account about 10 min after a deploy | check | goldbot-deploy-all.sh, ADR 0119 | shipped (`fd416a92`); the rest is open under DEPLOY-BOUNDED (sre, 2027-01-15) |
+| Canary box first, bounded ssh, trading check per account about 10 min after a deploy | check | goldbot-deploy-all.sh, ADR 0119 | shipped (`fd416a92`); the rest is open under DEPLOY-BOUNDED (sre, 2027-03-31) |
 | On a rebuilt MT5 box, before it trades: hold the port under Wine, record the error code, and measure restart to first answer against the 60 s budget | test | production-readiness check of the rebuild | open: BRIDGE-BIND-10013. No box exists to run it on |
 
 ## Lessons

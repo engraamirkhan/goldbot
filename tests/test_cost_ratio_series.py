@@ -23,6 +23,7 @@ import pandas as pd
 import pytest
 
 from goldbot.config import load_settings
+from goldbot.db import Database
 from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
 from goldbot.ops import accounts as acc_mod
 from goldbot.ops import limits_job as limits_mod
@@ -275,6 +276,7 @@ def _ctx(tmp_path: Path, legs: pd.DataFrame, accounts: list[acc_mod.Account] | N
 
 
 def _engine_file(tmp_path: Path) -> None:
+    Database.open(tmp_path, "aux")                          # as on the brain; without it closed trades cannot be vouched for
     (tmp_path / "engine_icm-demo.json").write_text(json.dumps(
         {"account": "icm-demo", "mode": "demo", "currency": "USD", "ts": time.time(), "equity": 1_000.0,
          "balance_closed_hwm": 1_000.0, "stage": "normal"}))
@@ -450,6 +452,8 @@ def test_the_conservative_bound_is_reported_but_never_moves_a_limit(tmp_path, ph
 # ---------------------------------------------------------------------------------------------- the replay (BACKLOG 255)
 def _replay(tmp_path: Path, fills: list[tuple[ClosedTrade, dict]], **kw: Any) -> list[Any]:
     from goldbot.ops.limits_replay import replay
+    tmp_path.mkdir(exist_ok=True)
+    Database.open(tmp_path, "aux")
     tmp_path.mkdir(exist_ok=True)
     for t, _ in fills:
         append_closed_trade(tmp_path, t)
