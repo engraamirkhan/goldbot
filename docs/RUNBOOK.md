@@ -187,7 +187,7 @@ times in the deploy note. Later upgrades of this box use 0.5 "Attended MT5 box u
 `--account icm-probe` on every phase of `mt5-box-upgrade`.
 
 **Failure and recovery on an account box.** Terminal down: "Terminal down" below, with the box's alias and account.
-Tunnel down (`journalctl -u goldbot-bridge-tunnel@<account>`): it restarts every 5 s by itself; a wrong env file is
+Tunnel down (`journalctl -u goldbot-bridge-tunnel@<account>`): it restarts by itself (0.3g); a wrong env file is
 fixed by rewriting it (B9 step 3) and `sudo systemctl restart goldbot-bridge-tunnel@<account>`. Box lost (Oracle
 reclaim, disk): rebuild with B4, then B6 to B11; the owner stores the password again (`goldbot-mt5 accounts add
 <account>`), and VNC (B7 fallback) is needed only if `goldbot-mt5 login` fails on the fresh terminal.
@@ -453,8 +453,8 @@ reads the account as reclaimed only while that record exists AND the bridge does
    `provider-stopped`, `provider-reclaimed`, `<box>` the box's short alias name (never an address):
    `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.reclaim mark <account> --cause <cause> --box <box>'`
    then `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`. For `icm-demo` the
-   tunnel is the unit without an instance, `goldbot-bridge-tunnel.service`: left enabled it retries the lost host
-   every 5 s (found 2026-12-26, more than 55,000 restarts after the reclaim of 2026-12-21).
+   tunnel is the unit without an instance, `goldbot-bridge-tunnel.service`. Left enabled it does no harm: it retries
+   the lost host every 2 minutes, and health `tunnel:<account>` reads ok while the record exists (0.3g).
    Health then shows one line, `reclaimed:<account>`, instead of the account's checks (and drops the box's
    `checkout_drift:mt5:` and `mt5_terminal` lines). It is OK when the engine's last rows show no open position or
    every one with a broker stop AND target (`sl`, `tp` in `open_risk_positions`); it WARNs, told once on Telegram,
@@ -485,6 +485,32 @@ added over VNC (0.3), about 30 minutes more. Backup older than the box's last Li
 on first start (allowed; the LiveUpdate hook finishes it). The password exists nowhere else (P4 "no"): the account
 cannot be logged in until the owner enters it once (`python -m goldbot.ops.accounts add <account>` prompt on the new
 box) or a new demo account replaces it. Object Storage near full: run the monthly retention first (0.6).
+
+### 0.3g The tunnel to a box: retries, health line, installing the unit
+
+The brain's tunnel (`goldbot-bridge-tunnel.service` for `icm-demo`, `goldbot-bridge-tunnel@<account>` for the others) never
+gives up. It retries every 5 s for the first 10 minutes of an outage, then every 2 minutes. So a box that comes back
+after a long outage is reached within about 2 minutes with nothing to do, and one with a new address at once
+(`sudo goldbot-tunnel <ip>`, or the env file and a restart, 0.3e R10). To skip the wait: `sudo systemctl stop` the
+unit, then `start` it (a `restart` alone keeps the wait).
+
+| `tunnel:<account>` says | Do |
+| --- | --- |
+| fail `no connection holds to the MT5 box` | `journalctl -u <unit> -n 20`. `No route to host` or a timeout: the box is down or reclaimed (0.3f; once recorded, the line reads ok). `Permission denied`: authorise the brain's key again (0.3b B9). `REMOTE HOST IDENTIFICATION HAS CHANGED`: a rebuilt box on its old address; check its key on the box, then replace it in the tunnel's `known_hosts` (0.3e R8). |
+| fail `the unit is inactive though enabled` | Somebody stopped it: `sudo systemctl start <unit>`. |
+| warn `the installed unit tries every 5 s for ever` | Install the unit, below. |
+| ok `expected, ... recorded as reclaimed` | Nothing. |
+
+**A deploy never installs units.** A new brain gets them from `brain_bootstrap.sh`; a running one by this step, once per
+change of the two files. Print the command on the operator machine, from the merged commit (it fills in the hashes):
+
+```bash
+SHA=$(git rev-parse origin/main); D=goldbot/ops/linux/systemd; for U in goldbot-bridge-tunnel.service goldbot-bridge-tunnel@.service; do echo "sudo curl -fsSLo /root/$U https://raw.githubusercontent.com/engraamirkhan/goldbot/$SHA/$D/$U && echo '$(git show $SHA:$D/$U | shasum -a 256 | cut -d' ' -f1)  /root/$U' | sudo sha256sum -c - && sudo systemd-analyze verify /root/$U && sudo install -m 644 -o root -g root /root/$U /etc/systemd/system/$U && sudo systemctl daemon-reload"; done
+```
+
+Run the two printed lines on the brain. No restart: a tunnel that is up stays up and takes the new unit at its next
+start, a looping one at its next try. Check about 12 minutes later: `systemctl show goldbot-bridge-tunnel -p SubState -p NRestarts`
+twice, a minute apart: at most one restart more, `start-pre` while it waits. Undo: the same step with the older commit.
 
 ### 0.4 The brain
 ```bash

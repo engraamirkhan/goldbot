@@ -262,6 +262,7 @@ from goldbot.ops.checks.services import (
     check_schema_skew,
     check_service_schema_skew,
 )
+from goldbot.ops.checks.tunnel import TunnelUnit, check_tunnel, has_tunnels, read_tunnels  # registers it
 from goldbot.ops.checks.vantage_cohort import (
     check_vantage_cohort_end_due,  # vantage cohort rule 7, counts only (registers it)
 )
@@ -445,6 +446,7 @@ __all__ = [
     "check_work_cycle",
     "check_host_idle",
     "check_deploy_slot",
+    "check_tunnel",
     "check_stop_coverage",
     "check_capped_reasons",
     "check_demo_floor",
@@ -536,6 +538,8 @@ class HealthContext(Record):
     # BRAIN-IDLE-RECLAIM: now -> the host's sysstat samples of the last 7 days (from_runtime sets it on the provider's
     # instances); None omits check_host_idle
     usage_reader: Callable[[pd.Timestamp], list[UsageSample]] | None = None
+    # () -> this host's bridge tunnel units (from_runtime sets it on the brain); None omits check_tunnel
+    tunnel_reader: Callable[[], list[TunnelUnit]] | None = None
     # when this host's settings last changed (settings.local.yaml's mtime, else settings.yaml's): the latest moment a
     # flag such as research.discovery.enabled can have been turned on (check_discovery_last_run); None: unknown
     settings_changed: UtcTimestamp | None = None
@@ -588,6 +592,7 @@ class HealthContext(Record):
                    qualification=_qualification_view, weekend_lanes=lanes, learning_hosts=learn,
                    observe_lanes=observed, etc_dir=Path("/etc") if sys.platform.startswith("linux") else None,
                    usage_reader=read_usage if on_provider() else None,
+                   tunnel_reader=read_tunnels if has_tunnels() else None,
                    entry_supply=partial(_entry_supply_view, settings) if settings is not None else None,
                    settings_changed=_settings_changed(Path(settings_path)))
 

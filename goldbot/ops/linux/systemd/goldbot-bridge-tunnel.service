@@ -9,7 +9,17 @@ Wants=network-online.target
 User=goldbot
 # MT5_HOST=<mt5 private ip>, written by `sudo goldbot-tunnel <ip>` on the brain (never in the repository)
 EnvironmentFile=/etc/goldbot/bridge.env
-ExecStart=/usr/bin/ssh -N -i /var/lib/goldbot/.ssh/id_ed25519 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
+# Back off on a box that is gone (a reclaimed one was retried every 5 s for ten days, about 106,000 times): retries stay
+# 5 s apart for the first 10 minutes, so a blip or a reboot costs nothing, then come every 2 minutes until a connection
+# lives for a minute or the env file is rewritten. Not RestartSteps=: systemd 255 never resets that counter after a good
+# connection, so every later blip would wait the longest delay. The file holds "<first failed try> <last try>" (epoch s);
+# the leading "-": a fault in here never keeps the tunnel down.
+RuntimeDirectory=goldbot-bridge-tunnel
+RuntimeDirectoryPreserve=restart
+TimeoutStartSec=180
+ExecStartPre=-/bin/sh -c 'f=%t/goldbot-bridge-tunnel/tries; now=$$(date +%%s); s=$$now; if [ -s "$$f" ] && ! [ /etc/goldbot/bridge.env -nt "$$f" ]; then read -r a l < "$$f"; [ $$((now - l)) -ge 60 ] || s=$$a; fi; [ $$((now - s)) -lt 600 ] || sleep 115; echo "$$s $$(date +%%s)" > "$$f"'
+ExecStart=/usr/bin/ssh -N -i /var/lib/goldbot/.ssh/id_ed25519 -o ExitOnForwardFailure=yes -o ConnectTimeout=20 \
+  -o ServerAliveInterval=15 \
   -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -L 127.0.0.1:8765:127.0.0.1:8765 mt5@${MT5_HOST}
 Restart=always
 RestartSec=5
