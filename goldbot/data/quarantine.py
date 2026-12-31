@@ -5,7 +5,9 @@ place and never deleted: `move_rows` moves them out of their table into its quar
 `ticks_quarantine`, a bar table -> `bars_quarantine`) with `dq_flag`, `quarantine_reason` and `quarantined_utc`, so
 every reader that reads the table no longer sees them and the original rows stay reproducible. The quarantine copy is
 written first and the table partition is rewritten after it (atomic rename, under the partition's writer lock), so a
-crash leaves the rows in both places, never in neither; a re-run moves nothing more (idempotent).
+crash leaves the rows in both places, never in neither; a re-run moves nothing more (idempotent). Until that re-run
+`quarantined_copies` names the versions still in their table, and the engine's history reads leave them out
+(goldbot/engine/history.py), so they read what the finished move would leave.
 
 `record_span` writes the time span the quarantine covers to `dq_events` (check `quarantine_span`, columns `span_from`,
 `span_to`, source = the table's source), and `spans` reads them back: the D12 reconciliation leaves those minutes out
@@ -28,8 +30,10 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+from goldbot.data.account_bars import _stamp_ns
 from goldbot.data.compact import LINEAGE, Segment, _lineage, _order_ns, _recover
 from goldbot.data.store import Store
+from goldbot.data.timeutil import epoch_ns
 
 SPAN_CHECK = "quarantine_span"
 # reviewed incidents. 2026-10-26: the icm bridges converted with Europe/Athens while the broker ran NY+7 (gap week),
@@ -50,7 +54,8 @@ class QuarantineReadError(RuntimeError):
     it should leave out. Every caller treats it as unsafe: `record_span` and `spans` raise it; the D12 reconcile
     fails (the scheduler reports the job); the nightly learner does not run; the cost job keeps the slippage prior;
     the daily review records an `unreadable` incident; the labs read holds every candidate of its accounts out of
-    n; scripts/evidence_exclusions.py exits with the error. A missing table or a schema without the span columns is
+    n; scripts/evidence_exclusions.py exits with the error; the engine's history read fails closed (entries
+    refused, exits run: engine/history.py `read_failed`). A missing table or a schema without the span columns is
     still no spans."""
 
 
@@ -96,6 +101,41 @@ def move_rows(store: Store, table: str, *, source: str, symbol: str, select: Sel
             for f in files:
                 f.unlink(missing_ok=True)
     return moved
+
+
+def quarantined_copies(store: Store, rows: pd.DataFrame, *, source: str, table: str = "bars_1m",
+                       symbol: str = "XAUUSD", start: pd.Timestamp | None = None,
+                       end: pd.Timestamp | None = None) -> pd.Series[bool]:
+    """Per row of `rows` (positional; 1m bars of `table`, `source`, `symbol`): True when bars_quarantine holds this very
+    copy of the minute quarantined from that table: same ts_utc, bid and ask close and, where `rows` carry it, write
+    time (`available_utc`, none equal to none; a release file has none yet when it is checked). A later copy with other values or another write time is not a quarantined copy: a
+    refetched release minute is checked again and, clean, repairs the minute (code review LOW 3 of afda82e0), and a
+    corrected live minute stays readable. The quarantine row itself stays, as lineage (never edited, never deleted).
+    `start`, `end`: the window of `rows`, so only that part of the quarantine is read. No quarantine table names
+    nothing; an unreadable one raises QuarantineReadError."""
+    none = pd.Series(False, index=range(len(rows)))
+    if rows.empty:
+        return none
+    try:
+        q = store.read("bars_quarantine", source=source, symbol=symbol, start=start, end=end)
+    except Exception as exc:     # noqa: BLE001 - backlog 158: unknown, never "nothing quarantined"
+        raise QuarantineReadError(f"bars_quarantine of {source}/{symbol} unreadable ({type(exc).__name__}: {exc})"[:400]) \
+            from exc
+    if q.empty or not {"from_table", "bid_close", "ask_close"} <= set(q.columns):
+        return none
+    q = q[q["from_table"] == table]
+    stamped = "available_utc" in rows.columns
+
+    def minute(b: pd.DataFrame) -> np.ndarray:
+        return epoch_ns(pd.DatetimeIndex(pd.to_datetime(b["ts_utc"], utc=True)))
+
+    def key(b: pd.DataFrame) -> pd.MultiIndex:
+        return pd.MultiIndex.from_arrays([minute(b), b["bid_close"].astype(float), b["ask_close"].astype(float),
+                                          *([_stamp_ns(b, "available_utc")] if stamped else [])])
+    out = np.isin(minute(rows), minute(q))         # only these minutes are compared: a warm start loads weeks of them
+    if out.any():
+        out[out] = key(rows[out]).isin(key(q))
+    return pd.Series(out, index=none.index)
 
 
 def _kept_segments(segs: list[Segment], kept: np.ndarray) -> list[Segment]:
@@ -168,4 +208,4 @@ def spans(store: Store, *, source: str, symbol: str, start: pd.Timestamp, end: p
 
 
 __all__ = ["BACKDATED_CORRECTION", "MOVE_REASONS", "QUARANTINE_TABLE", "SPAN_CHECK", "SPAN_REASONS", "TZ_MISLABEL",
-           "QuarantineReadError", "move_rows", "record_span", "spans"]
+           "QuarantineReadError", "move_rows", "quarantined_copies", "record_span", "spans"]

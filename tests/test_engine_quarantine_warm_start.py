@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from goldbot.data import quarantine as qr
+from goldbot.data.release import load_into_store
 from goldbot.data.resample import ticks_to_1m
 from goldbot.data.store import Store
 from goldbot.engine import Engine, history
@@ -174,6 +175,18 @@ def test_a_quarantine_row_of_another_table_or_account_removes_nothing(tmp_path):
     pd.testing.assert_frame_equal(_warm(tmp_path).bars_1m, before)
 
 
+def test_a_re_load_of_an_account_s_file_never_writes_a_moved_minute_back(tmp_path):
+    """`load_into_store` stamps an account's minutes after the check: the file's copy has no write time, the moved row
+    has one, and it is still the same copy."""
+    store, f = Store(tmp_path / "data"), tmp_path / "m1.parquet"
+    at = RELEASE[2]
+    _spiked(_minutes(None, LEGACY_FROM), at).to_parquet(f)
+    load_into_store(store, [f], source="icm-demo")
+    assert _move(store, "bars_1m", "icm-demo", at) == 5
+    load_into_store(store, [f], source="icm-demo")
+    assert store.read("bars_1m", source="icm-demo", start=at, end=at + FIVE).empty
+
+
 # ------------------------------------------------------------------------------------------- missing or unreadable
 def test_a_store_without_a_quarantine_table_warm_starts_whole_and_refuses_nothing(tmp_path):
     store = _seed(tmp_path, OWN[2])
@@ -185,7 +198,8 @@ def test_a_store_without_a_quarantine_table_warm_starts_whole_and_refuses_nothin
 def test_an_unreadable_quarantine_starts_the_engine_refuses_entries_and_heals_when_it_reads_again(tmp_path,
                                                                                                   monkeypatch):
     """Unknown is never "nothing quarantined" (QuarantineReadError): the fail-closed path of any failed history read.
-    The engine starts, its exits run, health names the quarantine, and the next re-read lifts the refusal."""
+    The engine starts on the bars as stored, so its exits lose nothing (an orphan's ATR stop reads them); health names
+    the quarantine; the re-read that lifts the refusal takes the quarantined version out before any entry."""
     table, source, at = OWN
     store = _seed(tmp_path, at)
     _crashed_move(monkeypatch, store, table, source, at)
@@ -193,13 +207,38 @@ def test_an_unreadable_quarantine_starts_the_engine_refuses_entries_and_heals_wh
     whole = part.read_bytes()
     part.write_bytes(b"not a parquet file")
     eng = _warm(tmp_path)                                      # no crash
-    assert eng._dq_blocking() == {"history_read"}
+    assert eng._dq_blocking() == {"history_read"} and len(eng.bars_1m) > 10_000 and eng._atr_now() is not None
     _feed(eng, LIVE_FROM, LIVE_FROM + pd.Timedelta(minutes=20))
     c = health.check_engine(make_ctx(tmp_path), "icm-demo")
     assert c.status == "fail" and "QuarantineReadError" in c.reason and "exits run" in c.reason
     part.write_bytes(whole)
     _feed(eng, LIVE_FROM + pd.Timedelta(minutes=20), LIVE_FROM + pd.Timedelta(hours=2))
     assert not eng._dq_blocking() and len(eng.bars_1m) > 10_000 and _at(eng, at).empty
+    assert eng.bars_1m["ts_utc"].is_unique and eng.bars_1m["ts_utc"].is_monotonic_increasing
+    assert eng.bars_1m["ts_utc"].iloc[-1] > LIVE_FROM          # the live minutes since the start are kept
+
+
+def test_a_re_read_that_finds_nothing_clean_drops_the_unfiltered_bars_too(tmp_path):
+    _seed(tmp_path, OWN[2])
+    eng = _warm(tmp_path)
+    eng.history.unfiltered_to = LIVE_FROM
+    assert history._merge_read(eng, pd.DataFrame(), pd.DataFrame())
+    assert eng.bars_1m.empty and eng.history.unfiltered_to is None
+
+
+def test_a_store_that_reads_nothing_still_starts_the_engine_when_the_quarantine_failed_first(tmp_path, monkeypatch):
+    _seed(tmp_path, OWN[2])
+    calls: list[str] = []
+
+    def read(_store: Store, table: str, **_kw: Any) -> pd.DataFrame:
+        calls.append(table)
+        if len(calls) == 1:
+            return _minutes(OWN[2], OWN[2] + FIVE)             # the bars read once; the quarantine and the rest raise
+        raise RuntimeError("store broken")
+    monkeypatch.setattr(Store, "read", read)
+    eng = _engine(tmp_path)
+    assert eng.warm_start(LIVE_FROM) == 0 and calls[1] == "bars_quarantine"
+    assert eng._dq_blocking() == {"history_read"} and eng.history.unfiltered_to is None
 
 
 # ------------------------------------------------------------------------------------------- the cost
