@@ -498,6 +498,7 @@ unit, then `start` it (a `restart` alone keeps the wait).
 | --- | --- |
 | fail `no connection holds to the MT5 box` | `journalctl -u <unit> -n 20`. `No route to host` or a timeout: the box is down or reclaimed (0.3f; once recorded, the line reads ok). `Permission denied`: authorise the brain's key again (0.3b B9). `REMOTE HOST IDENTIFICATION HAS CHANGED`: a rebuilt box on its old address; check its key on the box, then replace it in the tunnel's `known_hosts` (0.3e R8). |
 | fail `the unit is inactive though enabled` | Somebody stopped it: `sudo systemctl start <unit>`. |
+| ok `first try, not proven ...` | Look again a minute later. |
 | warn `the installed unit tries every 5 s for ever` | Install the unit, below. |
 | ok `expected, ... recorded as reclaimed` | Nothing. |
 
@@ -835,6 +836,11 @@ and the rest still arrives. It never contains account numbers or emails.
   engine that was running before and is not after still rolls the deploy back. If a record says `failed` with
   `not running: <units>`: `systemctl status <unit>` and `journalctl -u <unit> -n 100` for each, fix the cause, then
   `sudo systemctl start <unit>`; check `goldbot run health` is back to its pre-deploy state.
+* **Before going back to a release from before 2026-12-31, end the drills and approvals on the brain.** That release takes a drill
+  or an approved version for a deploy somebody planned, and would tell it on Telegram and issue #34 as a fault.
+  `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_slot show'`: if a line starts with
+  `drill:` or `approved:`, run the same with `cancel <host>` instead of `show`. It ends every plan of the host, so record a
+  real one (a line with the host alone) again afterwards.
 * **Going back by hand:** `sudo goldbot-deploy --rollback <older commit id>`. It accepts only an older commit of the
   one that runs, on `main`, that passed CI or ran on this box before (`/var/lib/goldbot-deploy/deploys.jsonl`). Same
   lock, same wait for a pending entry, same restart order and 90 s check. If the rollback is unstable, the version
@@ -3122,15 +3128,15 @@ Telegram delivered it (at most 3 tries, and none after a lost answer, so a repea
 | warn `did not run on <host> ... no attempt recorded` | Whatever was to start it never did (a sleeping machine, a lost timer). Check that the version is still wanted, then deploy it now (0.5) or plan it again. |
 | warn `... last attempt: refused` or `rolled_back` | Read the reason in the deploy message on Telegram, or in `state/deploys.jsonl`. Fix it and deploy, or cancel the plan. |
 | `DRILL, a test of this alert` | Nothing: somebody runs a drill. |
-| ok `not applied yet, told by deploy_approval` | The deploy timer does not run: 0.5. |
+| ok `not applied yet, followed by deploy_approval` | Read that line: kept on purpose (warn), or the deploy timer does not run (fail, 0.5). |
 | warn `... no finished deploy of it is recorded` | The files moved but goldbot-deploy never finished: `journalctl -u goldbot-deploy -n 100`, then "Checkout drift". |
 | warn `can't check ... git here does not know a commit` | Usual when nothing ever fetched the version: it runs what the line says. Treat it as not run. |
 | `a deploy ... is in progress or just ended` | Wait: the line keeps its earlier status until the deploy is settled. |
 | warn `can't check ... its commit cannot be read` | A box: see "Checkout drift". The brain: `git -C /opt/goldbot rev-parse HEAD` as the goldbot user. |
 
 The warning ends when a finished deploy put the version or a newer one on the host, or when the plan is replaced or cancelled. A rollback by
-hand ends an approved version's plan. While an approval's file still waits after 15 minutes, `deploy_approval` fails instead
-and is posted on issue #34 too.
+hand ends an approved version's plan. While an approval's file waits, `deploy_approval` follows it instead: a
+warning while the script keeps it on purpose, a failure, posted on issue #34 too, when nothing applies it or after 4 hours.
 
 ### Order not confirmed
 

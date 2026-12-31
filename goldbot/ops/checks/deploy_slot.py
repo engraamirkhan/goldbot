@@ -12,9 +12,10 @@ Each open plan is judged once, at its deadline (its time + GRACE_MIN, restart ho
 
 What runs: this checkout and state/deploys.jsonl for the brain, the box's drift report for an MT5 box.
 
-An approval on Telegram records its own plan. While its file still waits past 15 minutes the older `deploy_approval` check
-(goldbot/ops/checks/services.py) FAILs, posted on the status issue the same way, and the plan stays quiet: one fault, one
-alert. The plan tells what that check cannot see once the file is gone: refused, rolled back, lost. A rollback by hand after
+An approval on Telegram records its own plan. While its file waits, the older `deploy_approval` check
+(goldbot/ops/checks/services.py) follows it and the plan stays quiet: that check WARNs while the deploy script keeps it on
+purpose (a restart hold, CI unreadable, an entry to decide) and FAILs, posted on the status issue the same way, when nothing
+applies it or it was kept for 4 h. The plan tells what that check cannot see once the file is gone: refused, rolled back, lost. A rollback by hand after
 the approval ends it. A drill says so in its reason and ends by itself.
 """
 from __future__ import annotations
@@ -162,8 +163,8 @@ def _judge(ctx: HealthContext, p: D.Plan, engines: bool) -> Check:
     due = D.deadline(p.at, p.host, engines=engines)
     if ctx.now < due:
         return Check(name=name, status="ok", reason=f"{what}; judged at {due:%Y-%m-%d %H:%M} UTC")
-    if p.kind == "approved" and (a := check_deploy_approval(ctx)) is not None and a.status == "fail":
-        return Check(name=name, status="ok", reason=f"{what}: not applied yet, told by deploy_approval")
+    if p.kind == "approved" and check_deploy_approval(ctx) is not None:
+        return Check(name=name, status="ok", reason=f"{what}: not applied yet, followed by deploy_approval")
     h = _brain(ctx) if p.host == D.BRAIN else box(p.host)
     if h is None:
         return Check(name=name, status="warn", reason=f"can't check whether {what} ran on {p.host}: its commit cannot be "

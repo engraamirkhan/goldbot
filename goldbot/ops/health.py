@@ -507,6 +507,8 @@ class HealthContext(Record):
     settings: Settings | None = None
     settings_error: str | None = None
     accounts: list[AccountRef] = Field(default_factory=list)
+    # every real-money account accounts.yaml lists, enabled or not (`accounts` holds the enabled ones)
+    live_accounts: frozenset[str] = frozenset()
     # real-money pilot accounts configured but not enabled yet: their server clock is measured before the unlock
     pilot_accounts: list[AccountRef] = Field(default_factory=list)
     accounts_error: str | None = None
@@ -555,6 +557,7 @@ class HealthContext(Record):
         from goldbot.ops import accounts
         settings, s_err, accs, a_err, pilots, lanes, observed = None, None, [], None, [], [], []
         learn: dict[str, str] = {}
+        real: frozenset[str] = frozenset()
         try:
             settings = Settings.model_validate(settings_dict(settings_path))
         except Exception as exc:
@@ -568,6 +571,7 @@ class HealthContext(Record):
             learn = {a.account_id: a.broker for a in accounts.enabled_accounts(logins=False) if a.exploration.enabled}
             on = {a.account_id for a in accs}
             listed = accounts.load_accounts(logins=False).values()
+            real = frozenset(a.account_id for a in listed if a.mode != "demo")
             pilots = [AccountRef(account_id=a.account_id, server_tz=a.server_tz, symbol=a.symbol)
                       for a in listed if a.pilot.enabled and a.account_id not in on]
             lanes = [WeekendLaneRef(account_id=a.account_id, enabled=a.account_id in on, window=a.weekend_window)
@@ -584,6 +588,7 @@ class HealthContext(Record):
         from goldbot.ops.bridge_files import differs_outside_bridge
         return cls(state_dir=Path(state_dir), now=now if now is not None else pd.Timestamp.now("UTC"),
                    settings=settings, settings_error=s_err, accounts=accs, accounts_error=a_err, pilot_accounts=pilots,
+                   live_accounts=real,
                    get_secret=accounts.get_secret, bridge_probe=lambda url: probe_health(url, BRIDGE_TIMEOUT_S),
                    clock=lambda: pd.Timestamp.now("UTC"), last_run=_last_run(Path(state_dir)),
                    tick_reader=bridge_tick_reader, bridge_info=lambda url: read_bridge_info(url, BRIDGE_TIMEOUT_S),

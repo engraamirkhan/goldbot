@@ -71,14 +71,31 @@ def test_the_wait_fits_the_start_timeout_and_never_gives_up(unit):
 
 
 # ------------------------------------------------------------------------------------------------ the health line
-def _show(unit: str, state: str = "activating", restarts: int = 106045, since_s: float = 0.0, enabled: str = "enabled",
+# `systemctl show` on the brain, 2026-12-31, about 2 s into one more try of the loop: active, running, Result=success
+REAL = """RestartUSec=5s
+Result=success
+NRestarts=106534
+Id=goldbot-bridge-tunnel.service
+LoadState=loaded
+ActiveState=active
+SubState=running
+UnitFileState=enabled
+ActiveEnterTimestampMonotonic=6554957650255
+"""
+NOW_S = 6554957.65 + 2.0             # the host's monotonic clock then
+
+
+def _show(unit: str, state: str = "activating", restarts: int = 106534, up_s: float = 0.0, enabled: str = "enabled",
           run_dir: str = "") -> str:
-    return (f"NRestarts={restarts}\nRuntimeDirectory={run_dir}\nId={unit}.service\nActiveState={state}\n"
-            f"UnitFileState={enabled}\nActiveEnterTimestampMonotonic={int(since_s * 1e6)}\n")
+    """The captured answer with these values."""
+    want = {"Id": f"{unit}.service", "ActiveState": state, "NRestarts": str(restarts), "UnitFileState": enabled,
+            "ActiveEnterTimestampMonotonic": str(int((NOW_S - up_s) * 1e6) if state == "active" else 0)}
+    rows = dict(line.split("=", 1) for line in REAL.splitlines()) | want | {"RuntimeDirectory": run_dir}
+    return "".join(f"{k}={v}\n" for k, v in rows.items())
 
 
 def _lines(tmp_path: Path, text: str, **kw: Any) -> dict[str, health.Check]:
-    ctx = make_ctx(tmp_path, tunnel_reader=lambda: T.parse(text, 1000.0), **kw)
+    ctx = make_ctx(tmp_path, tunnel_reader=lambda: T.parse(text, NOW_S), **kw)
     return {c.name: c for c in T.check_tunnel(ctx) or []}
 
 
@@ -88,7 +105,7 @@ SLOW = _show(T.UNIT, run_dir=T.UNIT)
 
 def test_a_looping_tunnel_is_a_fault_unless_its_account_is_recorded_as_reclaimed(tmp_path):
     c = _lines(tmp_path, SLOW)["tunnel:icm-demo"]
-    assert c.status == "fail" and "106045 restarts" in c.reason and "RUNBOOK" in c.reason
+    assert c.status == "fail" and "106534 restarts" in c.reason and "RUNBOOK" in c.reason
     assert health._alerting(c.name, c.status)
     reclaim.mark(tmp_path, "icm-demo", "provider-stopped")
     c = _lines(tmp_path, SLOW)["tunnel:icm-demo"]
@@ -106,9 +123,9 @@ def test_a_reclaim_never_hides_the_tunnel_of_a_real_money_account(tmp_path):
 
 
 @pytest.mark.parametrize("text, want", [
-    (_show(T.UNIT, "active", 106045, since_s=900), "ok"),                    # 100 s up: connected again
-    (_show(T.UNIT, "active", 106045, since_s=995), "fail"),                  # 5 s: the ssh of one more try
-    (_show(T.UNIT, "active", 0, since_s=995), "ok"), (_show(T.UNIT, "activating", 0), "ok"),
+    (REAL, "fail"),                                                          # 2 s: the ssh of one more try
+    (_show(T.UNIT, "active", up_s=100), "ok"),                               # connected again
+    (_show(T.UNIT, "active", 0, up_s=5), "ok"), (_show(T.UNIT, "activating", 0), "ok"),
     (_show(T.UNIT, "inactive", 0), "fail"), (_show(T.UNIT, "inactive", 0, enabled="disabled"), None)])
 def test_only_a_connection_that_lasted_counts_as_up(tmp_path, text, want):
     c = _lines(tmp_path, text).get("tunnel:icm-demo")
@@ -121,12 +138,57 @@ def test_each_instance_is_judged_for_its_own_account(tmp_path):
     assert {n: c.status for n, c in got.items()} == {"tunnel:icm-demo": "fail", "tunnel:icm-probe": "ok"}
 
 
+def test_a_first_try_does_not_claim_a_connection(tmp_path):
+    assert "not proven" in _lines(tmp_path, _show(T.UNIT, "active", 0, up_s=5))["tunnel:icm-demo"].reason
+
+
+def test_a_tunnel_stopped_for_a_reclaimed_demo_account_is_expected_and_any_other_stop_a_fault(tmp_path):
+    stopped = _show(T.UNIT, "inactive", 0)
+    c = _lines(tmp_path, stopped)["tunnel:icm-demo"]
+    assert c.status == "fail" and "inactive though enabled" in c.reason
+    reclaim.mark(tmp_path, "icm-demo", "provider-stopped")
+    for enabled in ("enabled", "disabled"):
+        c = _lines(tmp_path, _show(T.UNIT, "inactive", 0, enabled=enabled))["tunnel:icm-demo"]
+        assert c.status == "ok" and "expected" in c.reason and "install" not in c.reason
+
+
+def test_the_query_lists_stopped_units_and_an_empty_answer_is_no_unit(tmp_path, monkeypatch):
+    asked: list[list[str]] = []
+
+    def run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        asked.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(T.subprocess, "run", run)
+    assert T.read_tunnels() == [] and "--all" in asked[0]
+    assert T.check_tunnel(make_ctx(tmp_path, tunnel_reader=T.read_tunnels)) is None
+
+
+def test_a_disabled_real_money_account_is_not_hidden_either(tmp_path):
+    """`accounts` holds the enabled ones only."""
+    reclaim.mark(tmp_path, "icm-demo", "provider-stopped")
+    assert _lines(tmp_path, SLOW, accounts=[], live_accounts=frozenset({"icm-demo"}))["tunnel:icm-demo"].status == "fail"
+    assert _lines(tmp_path, SLOW, accounts=[], accounts_error="unreadable")["tunnel:icm-demo"].status == "fail"
+    assert _lines(tmp_path, SLOW, accounts=[])["tunnel:icm-demo"].status == "ok"
+
+
+def test_the_runtime_context_lists_every_real_money_account_enabled_or_not(tmp_path, monkeypatch):
+    from goldbot.ops import accounts
+    listed = accounts.load_accounts(logins=False)
+    name, acc = next((n, a) for n, a in listed.items() if a.mode == "demo")
+    off = acc.model_copy(update={"mode": "live", "enabled": False})
+    monkeypatch.setattr(accounts, "load_accounts", lambda *a, **k: {**listed, name: off})
+    monkeypatch.setattr(accounts, "enabled_accounts", lambda *a, **k: [])
+    got = health.HealthContext.from_runtime(tmp_path)
+    assert got.accounts_error is None and name in got.live_accounts
+    assert got.live_accounts == {n for n, a in {**listed, name: off}.items() if a.mode != "demo"}
+
+
 def test_an_unreadable_answer_is_cant_check_and_no_reader_no_line(tmp_path):
     def broken() -> list[T.TunnelUnit]:
         raise subprocess.TimeoutExpired("systemctl", 10)
     [c] = T.check_tunnel(make_ctx(tmp_path, tunnel_reader=broken)) or []
     assert c.status == "warn" and "can't check" in c.reason
-    [c] = T.check_tunnel(make_ctx(tmp_path, tunnel_reader=lambda: T.parse("", 1.0))) or []
+    [c] = T.check_tunnel(make_ctx(tmp_path, tunnel_reader=lambda: T.parse("Id=x", 1.0))) or []
     assert c.status == "warn"
     assert T.check_tunnel(make_ctx(tmp_path)) is None
     assert health.check_tunnel is T.check_tunnel

@@ -445,6 +445,12 @@ def test_an_approval_still_waiting_is_told_once_by_deploy_approval(tmp_path):
     approval = health.check_deploy_approval(make_ctx(tmp_path, now=now))
     assert approval is not None and approval.status == "fail"
     assert _status(tmp_path, now, name=APPROVED) == "ok"
+    (tmp_path / "deploys.jsonl").write_text(json.dumps(                     # kept on purpose: CI could not be read
+        {"ts": "x", "result": "refused", "from": OLD, "to": A, "detail": "CI unreadable; the approval is kept"}) + "\n")
+    approval = health.check_deploy_approval(make_ctx(tmp_path, now=now))
+    assert approval is not None and approval.status == "warn"
+    c = _lines(tmp_path, now)[APPROVED]
+    assert c.status == "ok" and "deploy_approval" in c.reason
     (tmp_path / "deploy" / "approved.json").unlink()                        # the file is gone, the version not there
     assert _status(tmp_path, now, name=APPROVED) == "warn"
 
