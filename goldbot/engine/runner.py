@@ -115,7 +115,6 @@ from goldbot.ops.gates_phase import (  # noqa: F401  (append_closed_trade: tests
     ClosedTrade,
     EntryAudit,
     append_closed_trade,
-    load_closed_trades,
 )
 from goldbot.research.metrics import breakeven_prob, size_multiplier
 from goldbot.research.pipeline import CONTEXT_FEATURES, DEFAULT_FEATURE_NAMES
@@ -438,11 +437,7 @@ class Engine:
         # closed-trade record (state/closed_trades.jsonl, read by the phase gates and the stop rule): positions already
         # recorded (key: this account + position id, so a restart never records one twice); the book's closes waiting
         # to be written and broker-side closes waiting for their exit deal are per book (`_init_book`)
-        trades, rec_err = load_closed_trades(Path(cfg.state_dir))   # bad lines are skipped, the rest still count
-        if rec_err:
-            log.warning("closed-trade record: %s", rec_err)
-            self._dq_warnings.append(DQEvent(ts_utc=pd.Timestamp.now("UTC"), check="closed_trades_unreadable",
-                                             severity="warning", detail=rec_err))
+        trades = closed_record.read_at_start(self)
         self._recorded: set[int] = {t.position_id for t in trades
                                     if t.account_id == cfg.account_id and t.position_id is not None}
         # this account's closed trades, kept in step with the record (_record_closed): the throttle's losses and entries

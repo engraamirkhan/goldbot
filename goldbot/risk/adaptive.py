@@ -154,6 +154,9 @@ class LimitBounds(FrozenRecord):
     dynamic: bool = False
     risk_base: float = Field(RISK_BASE, gt=0, le=MIN_LOT_MAX)      # the account's fixed risk per trade today
     risk_ceiling: float = Field(RISK_BASE, gt=0, le=MIN_LOT_MAX)   # demo: the 1% hard limit; live: the base
+    # closed trades are missing, unreadable or cannot be told (finding CLOSED-TRADES-ABSENT): no strategy's risk steps
+    # up, not even back to the base, and its 3 qualifying days start again; the trades that are left still cut
+    no_rise: bool = False
 
     @model_validator(mode="after")
     def _ordered(self) -> LimitBounds:
@@ -198,6 +201,10 @@ class LimitBounds(FrozenRecord):
         """The same bounds with every ceiling at its floor (a strategy's at the base): `step` may then only keep or
         lower, and still sees the evidence, so a losing strategy is cut and the A1 stop is latched as before."""
         return self.model_copy(update={"ceiling": self.floor, "risk_ceiling": self.risk_base})
+
+    def without_rise(self) -> LimitBounds:
+        """Held at the floor on incomplete closed trades: the missing ones may be the losses (`no_rise`)."""
+        return self.held_at_floor().model_copy(update={"no_rise": True})
 
     def rungs(self, f: str) -> tuple[float | None, ...]:
         """The field's ladder, floor first. One rung (the floor) when the ceiling is not above it."""
@@ -305,6 +312,7 @@ _RISK_WHY = {
     "bounds": "outside its bounds: clamped",
     "floors": "account-wide floors (drawdown, loss streak, costs or stage): at most the base",
     "evidence_invalid": "evidence missing or unreadable: at most the base",
+    "evidence_absent": "the target is higher, but closed trades are missing from the record: no rise",
 }
 
 
@@ -566,7 +574,8 @@ def _strategy_risks(prev: AdaptiveState | None, in_stat: Sequence[TradeEvidence]
         if target < cur - _EPS:
             new, code = target, "tighten"
         elif roll:
-            qualifies = up_ok and target >= cur + RISK_STEP / 2 - _EPS
+            higher = up_ok and target >= cur + RISK_STEP / 2 - _EPS
+            qualifies = higher and not bounds.no_rise
             streak[s] = streak.get(s, 0) + 1 if qualifies else 0
             cooling = any(d is not None and (day - d).days <= COOLDOWN_DAYS for d in (last_tight, tight.get(s)))
             if qualifies and cooling:
@@ -576,10 +585,14 @@ def _strategy_risks(prev: AdaptiveState | None, in_stat: Sequence[TradeEvidence]
                 streak[s], n_at[s] = 0, len(demo)
             elif qualifies:
                 code = "waiting"
+            elif higher:
+                code = "evidence_absent"
             elif not up_ok and t_demo.r > cur + _EPS:
                 code = "demo_too_few"
         if new < raw - _EPS:
             tight[s], streak[s] = day, 0
+        if bounds.no_rise:
+            streak[s] = 0
         risk[s] = new
         terms[s] = binding.model_copy(update={"r": new, "target": target, "n_demo": len(demo), "reason": code,
                                               "why": _RISK_WHY[code]})

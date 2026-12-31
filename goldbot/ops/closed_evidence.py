@@ -1,0 +1,141 @@
+"""Whether closed trades are missing from an account's closed-trade record (state/closed_trades*.jsonl), read from what
+aux.db shows (finding CLOSED-TRADES-ABSENT). `gates_phase.load_closed_trades` gives the same empty list for a new
+account and for a record that is gone, and ADR 0031's design rule is "Fail closed: missing/corrupt evidence ... ->
+floors + dq_event", so a reader that decides on the record asks here which of the two it has:
+
+  no_close_yet  no record of any kind shows a close: a new account, a fresh install. Legitimate and silent.
+  elsewhere     the record holds nothing, but the exploration or probe ledger shows closes (never in the record, by
+                design); or the broker ledger saw a position closed that no record holds, whatever else the record has.
+                A reader taking the record for all of the account's trading (the limits controller) lacks evidence.
+  lost          a broker-ledger report counted more trades than the record now holds up to that count's time: the
+                file was removed, truncated or not restored. Later closes never make up for them.
+  unknown       aux.db is absent, has no ledger tables or cannot be read: none of the above can be told.
+
+A record lost before any broker-ledger report counted it cannot be told from `no_close_yet`; a trade that closed before
+a count but was recorded after it can stand in for one lost, until the next daily report counts both. Read-only
+(`mode=ro`): aux.db is never created here.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from bisect import bisect_right
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+import pandas as pd
+
+from goldbot.base import FrozenRecord
+from goldbot.db.connection import db_path
+from goldbot.telegram.entry_text import account_name
+
+if TYPE_CHECKING:
+    from goldbot.ops.gates_phase import ClosedTrade
+
+ABSENT = "closed_trades_absent"          # the dq_event check, and the limits job's problem code
+LEARNING_TABLES = ("exploration_trades", "cost_probes")
+READ_TIMEOUT_S = 5.0                     # how long a read waits on a locked aux.db (an engine start passes less)
+_READ_ERRORS = (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError)
+
+
+class RecordGap(FrozenRecord):
+    state: Literal["no_close_yet", "elsewhere", "lost", "unknown"]
+    detail: str
+
+    @property
+    def absent(self) -> bool:
+        """Evidence is missing, or cannot be shown not to be: everything but `no_close_yet`."""
+        return self.state != "no_close_yet"
+
+
+def _connect(aux: Path, timeout_s: float) -> sqlite3.Connection:
+    return sqlite3.connect(f"file:{aux}?mode=ro", uri=True, timeout=timeout_s)
+
+
+def _has_ledgers(conn: sqlite3.Connection) -> bool:
+    tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return {"ledger_reports", *LEARNING_TABLES} <= tables
+
+
+def _learned(conn: sqlite3.Connection, account_id: str, position_id: int | None = None) -> bool:
+    """Whether the exploration or probe ledger holds a close of the account (of one position when given)."""
+    where, args = ("", []) if position_id is None else (" AND position_id = ?", [position_id])
+    return any(conn.execute(f"SELECT 1 FROM {t} WHERE account_id = ? AND closed = 1{where} LIMIT 1",   # noqa: S608
+                            [account_id, *args]).fetchone() for t in LEARNING_TABLES)
+
+
+def _gap(conn: sqlite3.Connection, rows: Sequence[ClosedTrade], account_id: str) -> RecordGap | None:
+    name = account_name(account_id)
+    held = {t.position_id: pd.Timestamp(t.exit_utc) for t in rows if t.position_id is not None}
+    exits = sorted(held.values())
+    unrecorded: set[int] = set()                   # closed at the broker, in no record at that report
+    for (body,) in conn.execute("SELECT body FROM ledger_reports WHERE account_id = ? ORDER BY ts_ns", (account_id,)):
+        rep = json.loads(body)
+        at = pd.Timestamp(rep.get("records_utc") or rep["ts_utc"])
+        closed = [(int(d["position_id"]), d["kind"]) for d in rep.get("diffs", []) if d["where"] == "closed"]
+        unrecorded |= {p for p, kind in closed if kind == "missing"}
+        now, then = bisect_right(exits, at), rep.get("records") or 0
+        # a report from before the count shows a record by a closed one that differed from the broker
+        if now < then or any(kind != "missing" and p not in held for p, kind in closed):
+            return RecordGap(state="lost", detail=f"{name}: closed-trade record lost trades: {now} left up to "
+                                                  f"{at:%Y-%m-%d %H:%M} UTC, a broker-ledger report saw "
+                                                  f"{then or 'more'} (restore closed_trades_*.jsonl from the backup)")
+    if gone := [p for p in sorted(unrecorded - set(held)) if not _learned(conn, account_id, p)]:
+        return RecordGap(state="elsewhere", detail=f"{name}: {len(gone)} position(s) closed at the broker are in no "
+                                                   "record")
+    if rows:
+        return None
+    if _learned(conn, account_id):
+        return RecordGap(state="elsewhere", detail=f"{name}: no closed-trade record, but closes in the exploration or "
+                                                   "probe ledger")
+    return RecordGap(state="no_close_yet", detail=f"{name}: no trade closed yet")
+
+
+def record_gap(state_dir: str | Path, trades: Iterable[ClosedTrade], account_id: str, *,
+               timeout_s: float = READ_TIMEOUT_S) -> RecordGap | None:
+    """What is missing of `account_id` in `trades` (the record as far as it could be read: a trade on an unreadable line
+    is missing too); None when nothing is known to be."""
+    rows, aux, why = [t for t in trades if t.account_id == account_id], db_path(state_dir, "aux"), "absent"
+    if aux.exists():
+        try:
+            conn = _connect(aux, timeout_s)
+            try:
+                if _has_ledgers(conn):
+                    return _gap(conn, rows, account_id)
+                why = "without its ledger tables"
+            finally:
+                conn.close()
+        except _READ_ERRORS as exc:
+            why = f"unreadable ({type(exc).__name__})"
+    return RecordGap(state="unknown", detail=f"{account_name(account_id)}: aux.db {why}: whether closed trades are "
+                                             "missing from the record cannot be told")
+
+
+def lost_note(state_dir: str | Path, trades: Iterable[ClosedTrade]) -> str | None:
+    """For a report over every account: the accounts whose record lost trades, or whose ledger reports cannot be read.
+    None when there is none, and on a fresh install (no aux.db, or none of its tables yet)."""
+    aux, rows = db_path(state_dir, "aux"), list(trades)
+    if not aux.exists():
+        return None
+    try:
+        conn = _connect(aux, READ_TIMEOUT_S)
+        try:
+            if not _has_ledgers(conn):
+                return None
+            ids = [str(a) for (a,) in conn.execute("SELECT DISTINCT account_id FROM ledger_reports ORDER BY 1")]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return f"aux.db unreadable ({type(exc).__name__}): whether closed trades are missing cannot be told"
+    gaps = [g for a in ids if (g := record_gap(state_dir, rows, a)) is not None and g.state in ("lost", "unknown")]
+    return "; ".join(g.detail for g in gaps) or None
+
+
+def record_errors(state_dir: str | Path, trades: Iterable[ClosedTrade], err: str | None) -> list[str]:
+    """What a report says of the record it read: `load_closed_trades`' own error and `lost_note`, never one for the
+    other (a torn line must not hide that trades are gone)."""
+    return [e for e in (err, lost_note(state_dir, trades)) if e]
+
+
+__all__ = ["ABSENT", "RecordGap", "lost_note", "record_errors", "record_gap"]

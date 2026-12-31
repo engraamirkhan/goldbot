@@ -65,6 +65,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord
 from goldbot.ops.account_view import Milestones, milestones
+from goldbot.ops.closed_evidence import record_errors
 from goldbot.ops.gates_phase import ClosedTrade, load_closed_trades, pnl_basis
 from goldbot.ops.learning_ledger import LearningClose, LearningCloses, closed_learning_trades, recorded_keys
 from goldbot.ops.report_days import DAY_BOUNDARY, day_buckets, month_days, report_day, weekdays
@@ -295,7 +296,7 @@ def build_monthly_report(state_dir: str | Path, *, month: str | None = None, now
                           _engine(sd, a) | ({"currency": currencies[a]} if a in currencies else {}), learn_by.get(a))
             for a in sorted(set(by_acc) | set(learn_by))]
     return MonthlyReport(month=month, as_of_utc=now.isoformat(), accounts=rows,
-                         errors=([err] if err else []) + learn_errors + unknown_errors)
+                         errors=record_errors(sd, trades, err) + learn_errors + unknown_errors)
 
 
 # ---------------------------------------------------------------------------------------------- text
