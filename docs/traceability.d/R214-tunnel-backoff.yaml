@@ -1,0 +1,5 @@
+id: R214
+requirement: 'The SSH tunnel from the brain to an MT5 box that is gone backs off (5 s for 10 minutes, then 2 minutes) and reaches a rebuilt box again with no manual step; a tunnel that is down or restart-looping has a health line, a fault unless its demo account is recorded as reclaimed'
+status: 'implemented (2026-12-31, branch fix/ops-loops-1231); the unit reaches a running brain only by the step in RUNBOOK 0.3g'
+code: goldbot/ops/linux/systemd/goldbot-bridge-tunnel.service; goldbot/ops/linux/systemd/goldbot-bridge-tunnel@.service; goldbot/ops/checks/tunnel.py; docs/RUNBOOK.md (0.3g)
+test: tests/test_tunnel.py

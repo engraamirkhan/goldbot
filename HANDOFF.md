@@ -5,6 +5,14 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- The brain's bridge tunnel backs off on a box that is gone: every 5 s for 10 minutes, then every 2 minutes. A deploy does not
+  install units: RUNBOOK 0.3g has the step. Health `tunnel:<account>` fails for a tunnel that is down or looping, and reads ok
+  while the account is recorded as reclaimed (warn until the new unit is installed).
+- Job `long_history_refresh` is retired with its settings slot: it read OK on `no_file` for ten scorecards. 1d/1w stay refused in
+  the settings until it is scheduled again (`GO_LIVE_BLOCKERS_1D_1W`, RUNBOOK "Long daily history").
+- A version approved on Telegram now records its own deploy plan (`deploy_slot:approved:brain`), so one that is refused, rolled
+  back or lost is told. `deploy_slot plan --drill` tests the alert, labelled as a drill on Telegram and issue #34. A deploy started
+  by hand or by a timer elsewhere still needs its `plan`.
 - COHORT-EXECUTION-READ: `scripts/research/cohort_execution_read.py` is the cohort's one execution read, written from
   `docs/research/note-2026-12-24-g3-cohort-basis.md` before any result was seen. The default mode prints row counts only and
   cannot print a measured value. Run it on a settled snapshot of aux.db plus the account's `exit_fills`.
