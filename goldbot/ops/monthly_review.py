@@ -611,7 +611,8 @@ def format_issue(r: MonthlyReview, label: str) -> tuple[str, str]:
         t = a.tie_out
         if a.mode != "demo":
             why = "not a demo account" if a.mode else "account mode not recorded"
-            lines.append(f"| {account_name(a.account_id)} | not published ({why}) | {_verdict(t)} |")
+            word = _verdict(t.model_copy(update={"gap_from": None, "box_gone": None}))     # the status word, no date
+            lines.append(f"| {account_name(a.account_id)} | not published ({why}) | {word} |")
             continue
         share = (f", difference {100 * t.difference / t.closing:+.2f}% of the closing balance"
                  if t.difference is not None and t.closing else "")

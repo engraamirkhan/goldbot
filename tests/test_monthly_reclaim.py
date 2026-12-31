@@ -264,6 +264,13 @@ def test_a_rebuilt_box_ties_from_the_last_read_before_the_loss_and_says_so(tmp_p
     assert mr.format_issue(rev, "x")[0] == "Monthly review 2027-01: ok"
 
 
+def test_the_public_issue_gives_an_account_that_is_not_demo_the_status_word_only(tmp_path, monkeypatch):
+    assert _rebuilt(tmp_path).gap_from is not None
+    _live(tmp_path, monkeypatch)
+    [row] = [x for x in mr.format_issue(_review(tmp_path), "x")[1].splitlines() if x.startswith("| icm-demo")]
+    assert row == "| icm-demo | not published (not a demo account) | reconciled |"
+
+
 def test_a_rebuilt_box_that_does_not_tie_flags(tmp_path):
     assert _rebuilt(tmp_path, 1100.0).status == "unreconciled"
 
