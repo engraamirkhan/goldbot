@@ -16,9 +16,10 @@ Design rules (ADR 0031, quoted):
   and the paid swap. Only shadow trades the version would have taken, of versions that went live.
 * "Fail closed: missing/corrupt evidence or unreadable table → floors + dq_event." An engine file that is missing,
   stale or without a usable equity and high-water mark, or a demo trade without a net R, gives no evidence: the
-  controller gives the floors and the dq_event (dq_events table, source `adaptive_limits`). An account with no closed
-  trade in the record although another record shows closes (ops/closed_evidence.py) is held at the floors with the
-  dq_event `closed_trades_absent`; one that never closed a trade is not a fault.
+  controller gives the floors and the dq_event (dq_events table, source `adaptive_limits`). An account whose
+  closed trades are missing from the record, or cannot be shown not to be (ops/closed_evidence.py), is held at the
+  floors with the dq_event `closed_trades_absent`, as is one with unreadable lines: the trades left still cut a
+  strategy (`LimitBounds.no_rise`). An account that never closed a trade is not a fault.
 * Accounts: only a demo account with the owner's ceilings (`risk_overrides`, ADR 0032) and `risk.adaptive_limits` on.
   Every other account trades its defaults (StaticController) and is not evaluated.
 
@@ -378,9 +379,7 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
     problems: list[str] = []
     freezes = strategy_freezes(models)
     trades, err = load_closed_trades(state_dir)
-    if err:
-        problems.append("closed_trades_unreadable")
-    gap = None if err else record_gap(state_dir, trades, acc.account_id)
+    gap = record_gap(state_dir, trades, acc.account_id)
     imputer = CostImputer.from_state(state_dir, settings)
     demo, bad = demo_evidence(trades, acc.account_id, imputer, freezes, as_of)
     problems += bad
@@ -408,10 +407,7 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
                                     f"since {cost.since.isoformat()} without a full cost measure: cost rule inert")
     ev: Evidence | None = None
     if not problems and not isinstance(facts, str):
-        # absent closed trades may be the losses: what is left of the record only tightens, as shadow trades do
-        known, only_tighten = (demo, shadow) if gap is None or not gap.absent else \
-            ([], [*shadow, *(t.model_copy(update={"source": "shadow"}) for t in demo)])
-        ev = build_evidence(acc.account_id, as_of, demo=known, shadow=only_tighten, freezes=freezes,
+        ev = build_evidence(acc.account_id, as_of, demo=demo, shadow=shadow, freezes=freezes,
                             drawdown=facts.drawdown, stage=facts.stage, cost_ratio_20d=cost.ratio,
                             volatility=volatility)
     if absent := [name for name, given in (("no_volatility_input", volatility), ("no_cost_input", cost_bars_15m))
@@ -420,12 +416,15 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
         # strategy not yet cut would be sized at the base again, looser than its own fills allow (ADR 0039)
         problems += absent
         bounds = bounds.held_at_floor()
+    if err:                                  # the lines that can be read still cut (trading-safety N1), nothing rises
+        problems.append("closed_trades_unreadable")
+        bounds = bounds.without_rise()
     if problems:
         dq("adaptive_limits_evidence_missing", f"{acc.account_id}: {', '.join(problems[:10])}")
     if gap is not None and gap.absent:       # its own event, once per decision; never read as "no trade yet"
         dq(ABSENT, f"{gap.detail}: every limit held at its floor")
         problems.append(f"{ABSENT}:{gap.state}")
-        bounds = bounds.held_at_floor()
+        bounds = bounds.without_rise()
     ctl = AdaptiveController(state_dir, bounds, dq=dq, clock=lambda: now_ns)
     before = _changes(ctl, acc.account_id)
     # no Evidence: the floors for the decision day and the controller's own dq_event, never a guess

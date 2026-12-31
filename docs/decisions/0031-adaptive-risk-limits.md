@@ -256,9 +256,19 @@ definition on the broker's feed (conditions B1-B9 of the ruling). `limits_covera
 
 ## Absent closed trades 2026-12-31 (finding CLOSED-TRADES-ABSENT)
 
-Run 1 above was fed no demo trades and nothing said so. `decide_account` now asks `goldbot/ops/closed_evidence.py` why
-the record holds nothing. An account that never closed a trade is decided as before. When another record shows closes,
-when the record holds fewer trades than a broker-ledger report once counted, or when aux.db cannot be read, every limit
-is held at its floor (`held_at_floor`) with one dq_event `closed_trades_absent` per decision. The trades still in the
-record are then given to `step` as the shadow trades are: they may tighten, never loosen. No frozen rule changes. A
-replay on such a state folder shows the problem on every day.
+Run 1 above was fed no demo trades and nothing said so. `decide_account` now asks `goldbot/ops/closed_evidence.py`
+whether closed trades are missing. An account that never closed a trade, by an aux.db that can say so, is decided as
+before. Every limit is held at its floor (`held_at_floor`), with one dq_event `closed_trades_absent` per decision, when:
+
+- the record holds nothing but the exploration or probe ledger shows closes;
+- the broker ledger saw a position closed that no record holds, whatever else the record has;
+- the record holds fewer trades up to a broker-ledger report than that report counted (new closes never make up for it);
+- aux.db is absent, has no ledger tables or cannot be read, so nothing can be told.
+
+The trades still in the record stay demo fills: they cut a strategy and latch the A1 stop as ever. `LimitBounds.no_rise`
+then refuses every step up of a strategy's risk and starts its 3 qualifying days again. Reading (b) changes in one
+point: a record with unreadable lines is held the same way (its event is still `adaptive_limits_evidence_missing`), so a
+torn line no longer switches off the cut of a losing strategy. No frozen rule changes.
+
+A replay's state snapshot must include aux.db. Without it, or with any of the gaps above, the replay names the problem
+on every day and holds the floors: such a run validates nothing.

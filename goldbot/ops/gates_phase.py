@@ -81,7 +81,7 @@ from goldbot.config import GateSettings, Settings
 from goldbot.data.timeutil import opportunity_day
 from goldbot.instruments import GOLD, point_of
 from goldbot.ops.accounts import GATES
-from goldbot.ops.closed_evidence import lost_note
+from goldbot.ops.closed_evidence import record_errors
 from goldbot.ops.cost_imputation import CostImputer, ImputationSummary
 from goldbot.research import cpcv, cpcv_gate
 from goldbot.research.as_if_sizing import (
@@ -811,8 +811,7 @@ def evaluate_gates(state_dir: Path, settings: Settings, now: pd.Timestamp, trial
         errors.append(err)
     passed = [str(g) for g in st.get("gates_passed", [])]
     trades, err = load_closed_trades(state_dir)
-    if err := err or lost_note(state_dir, trades):
-        errors.append(err)
+    errors += record_errors(state_dir, trades, err)
     ev = load_evidence(state_dir)
     reg_path = trials_path if trials_path is not None else _registry_path(state_dir, settings)
     rows = _trial_rows(reg_path)

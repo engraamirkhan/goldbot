@@ -110,7 +110,12 @@ def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, sta
     bounds = bounds_for(settings, acc, accounts)
     freezes = strategy_freezes(models)
     trades, err = load_closed_trades(Path(state_dir))
-    gap = None if err else record_gap(state_dir, trades, acc.account_id)
+    gap = record_gap(state_dir, trades, acc.account_id)
+    # as the nightly job: incomplete closed trades hold the floors and still cut; the run validates nothing (Run 1)
+    missing = (["closed_trades_unreadable"] if err else []) + \
+        ([f"{ABSENT}:{gap.state}"] if gap is not None and gap.absent else [])
+    if missing:
+        bounds = bounds.without_rise()
     book = ShadowBook(state_dir)
     imputer = CostImputer.from_state(Path(state_dir), settings)
     r = settings.risk
@@ -123,10 +128,6 @@ def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, sta
             continue
         as_of = day_start_ns(day)
         demo, problems = demo_evidence(trades, acc.account_id, imputer, freezes, as_of)
-        if err:
-            problems.append("closed_trades_unreadable")
-        if gap is not None and gap.absent:             # a run on no evidence validates nothing (ADR 0031 Run 1)
-            problems.append(f"{ABSENT}:{gap.state}")
         shadow = shadow_evidence(book, freezes, extra_cost_usd=settings_extra_cost_usd(settings),
                                  swap=settings_swap(settings), before_ns=as_of)
         dd = realised_drawdown(trades, acc.account_id, as_of)
@@ -138,7 +139,7 @@ def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, sta
                                                   drawdown=dd, stage=stage, cost_ratio_20d=cost.ratio)
         prev, reasons = step(prev, ev, day, bounds, account_id=acc.account_id)
         out.append(ReplayDay(day=day, limits=prev.limits, reasons=reasons, demo_trades=len(demo),
-                             shadow_trades=len(shadow), drawdown=dd, problems=tuple(problems[:5]),
+                             shadow_trades=len(shadow), drawdown=dd, problems=tuple([*missing, *problems][:5]),
                              cost_ratio_20d=cost.ratio, cost_ratio_bound=cost.ratio_bound))
         day += timedelta(days=1)
     return out

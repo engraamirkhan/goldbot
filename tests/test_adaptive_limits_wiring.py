@@ -22,6 +22,7 @@ import pytest
 
 import goldbot.engine.runner as runner_mod
 from goldbot.config import load_settings
+from goldbot.db import Database
 from goldbot.engine import Engine, EngineConfig
 from goldbot.engine.limits_apply import AdaptiveLimitsController, EngineLimits
 from goldbot.execution.broker import AccountInfo, Tick
@@ -109,6 +110,7 @@ def _closed(exit_utc: pd.Timestamp, r: float, *, version: str | None = "v1", exc
 
 def _engine_file(d: Path, *, equity: float = 1_000.0, hwm: float = 1_000.0, stage: str = "normal",
                  ts: float | None = None, account: str = "icm-demo") -> None:
+    Database.open(d, "aux")                          # as on the brain; without it closed trades cannot be vouched for
     (d / f"engine_{account}.json").write_text(json.dumps({"account": account, "mode": "demo", "currency": "GBP",
                                                           "ts": time.time() if ts is None else ts, "equity": equity,
                                                           "balance_closed_hwm": hwm, "stage": stage}))
@@ -575,12 +577,14 @@ def test_the_replay_is_deterministic_writes_nothing_and_prints_one_line_per_day(
     start = pd.Timestamp("2026-09-01 10:00", tz="UTC")
     for i in range(70):
         append_closed_trade(tmp_path, _closed(start + pd.Timedelta(days=i // 2, hours=i % 2), (1.5, -0.5)[i % 3 == 0]))
+    Database.open(tmp_path, "aux")
     before = sorted(p.name for p in tmp_path.iterdir())
     a = _acc()
     runs = [replay(S, a, [a], state_dir=tmp_path, models=MODELS, start=date(2026, 10, 1), end=date(2026, 10, 20))
             for _ in range(2)]
     assert runs[0] == runs[1] and len(runs[0]) == 14                  # 20 days less 3 weekends' 6 days
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name != "shadow_book.json") == before   # no core.db
+    after = sorted(p.name for p in tmp_path.iterdir() if p.name not in ("shadow_book.json", "aux.db-wal", "aux.db-shm"))
+    assert after == before                                            # no core.db; SQLite's own sidecars of a read aside
     lines = render(runs[0])
     assert "never a tuning step" in lines[0] and "ATR15 unknown" in lines[0]
     assert len(lines) == 3 + 14 and lines[3].startswith("2026-10-01")

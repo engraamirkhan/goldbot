@@ -182,9 +182,10 @@ class LedgerReport(FrozenRecord):
     # ADR 0021: bridge smoke positions (magic_base + SMOKE_MAGIC_OFFSET) open or closed in the read, listed apart: they
     # have no engine record by design (the X7 departure), so RC-8 does not reconcile them; RC-9 still counts their P&L
     smoke_positions: list[int] = []
-    # the account's closed-trade records at the read: the evidence that a later, shorter record lost some
-    # (ops/closed_evidence.py). None on reports before it
+    # the account's closed-trade records with an exit up to `records_utc`: the evidence that a later record lost some
+    # of them (ops/closed_evidence.py counts the same way). None on reports before it
     records: int | None = None
+    records_utc: UtcTimestamp | None = None
 
     def counts(self) -> dict[str, int]:
         return {k: sum(d.kind == k for d in self.diffs) for k in ("missing", "extra", "mismatch")}
@@ -522,6 +523,21 @@ def _assess(prev: BalanceSnapshot | None, info: AccountInfo, deals: pd.DataFrame
     return snap, tie, status, notes
 
 
+def _record_count(db: Database, key: str, records: dict[int, ClosedTrade], read_at: pd.Timestamp
+                  ) -> tuple[int, pd.Timestamp]:
+    """(closed-trade records with an exit up to a time, that time) for the report stored under `key`. A re-run replaces
+    the day's report, so when the record now holds less than that report counted, its count is kept: a second run the
+    same day never erases the evidence of a loss."""
+    def upto(at: pd.Timestamp) -> int:
+        return sum(r.exit_utc <= at for r in records.values())
+    with db.read() as conn:
+        first = REPORTS.get(conn, key)
+    if first is not None and first.records is not None and first.records_utc is not None \
+            and upto(first.records_utc) < first.records:
+        return first.records, first.records_utc
+    return upto(read_at), read_at
+
+
 def run_ledger(db: Database, broker: Any, account: Account, state_dir: Path, slot: pd.Timestamp,
                cfg: LedgerSettings, *, clock: Callable[[], pd.Timestamp] | None = None,
                sleep: Callable[[float], Any] = time.sleep) -> LedgerReport:
@@ -543,8 +559,8 @@ def run_ledger(db: Database, broker: Any, account: Account, state_dir: Path, slo
     trades_all, records_err = load_closed_trades(state_dir)
     records = {t.position_id: t for t in trades_all
                if t.account_id == acc_id and t.position_id is not None}
-    if not records_err and (gap := record_gap(state_dir, trades_all, acc_id)) is not None and gap.state == "lost":
-        records_err = gap.detail
+    if (gap := record_gap(state_dir, trades_all, acc_id)) is not None and gap.state == "lost":
+        records_err = "; ".join(e for e in (records_err, gap.detail) if e)
     in_window = [r for r in records.values() if r.exit_utc >= window_from]
     starts = [window_from] + [s.opened_utc for s in sys_open.values() if s.opened_utc is not None]
     starts += [r.entry_utc for r in in_window if r.entry_utc is not None]
@@ -579,10 +595,11 @@ def run_ledger(db: Database, broker: Any, account: Account, state_dir: Path, slo
     smoke = smoke_positions(deals, positions, account.magic_base)
     if smoke:
         notes.append(f"{len(smoke)} bridge smoke position(s) listed, not reconciled (ADR 0021)")
+    held, held_at = _record_count(db, _day_key(acc_id, slot, read_at), records, read_at)
     rep = LedgerReport(account_id=acc_id, ts_utc=read_at, slot_utc=slot, window_from=window_from,
                        currency=snap.currency, positions_checked=checked, matched=matched, pending=pending,
                        diffs=diffs, tie_out=tie, status=status, note="; ".join(notes), rechecked=rechecked,
-                       smoke_positions=smoke, records=len(records))
+                       smoke_positions=smoke, records=held, records_utc=held_at)
     # a tie-out books the deals it explains; a baseline books what it read, flagged (already in its opening balance)
     booked = (classify_balance_deals(acc_id, deals[deals["ts_utc"] > tie.from_utc]) if tie is not None
               else classify_balance_deals(acc_id, deals, baseline=True))
