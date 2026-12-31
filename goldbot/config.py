@@ -33,6 +33,13 @@ RETIRED_KEYS: tuple[tuple[str, ...], ...] = (
     # ADR 0083 (BACKLOG 142, 2026-11-14): the scheduled research jobs with no live reader and no consumer
     ("scheduler", "gap_watch"), ("scheduler", "monthly_research"), ("scheduler", "cpcv_quarterly"),
     ("scheduler", "autodisc_nightly"), ("gaps",),
+    # focus ruling 2026-12-15: the 14 jobs left goldbot/ops/jobs.py then and their slots on 2026-12-31, with the
+    # long-history refresh (it only ever returned no_file)
+    ("scheduler", "tournament"), ("scheduler", "research_director"), ("scheduler", "weekly_review"),
+    ("scheduler", "discovery_nightly"), ("scheduler", "twin_report"), ("scheduler", "attribution"),
+    ("scheduler", "recalibrate"), ("scheduler", "model_watch"), ("scheduler", "self_retrain"),
+    ("scheduler", "sr_v4_cost_inputs"), ("scheduler", "sr_v4_cost_inputs_summer"), ("scheduler", "sr_v4_harm"),
+    ("scheduler", "monthly_walkforward"), ("scheduler", "tva_scores"), ("scheduler", "long_history_refresh"),
 )
 
 TF_SECONDS: dict[str, int] = {
@@ -279,11 +286,7 @@ class ScheduleSettings(_Section):
 class SchedulerSettings(_Section):
     nightly_costs: ScheduleSettings
     saturday_retrain: ScheduleSettings
-    model_watch: ScheduleSettings
-    tournament: ScheduleSettings
-    research_director: ScheduleSettings
     calendar_archive: ScheduleSettings
-    recalibrate: ScheduleSettings
     drift_watch: ScheduleSettings
     feed_reconcile: ScheduleSettings
     # encrypted off-host backup (goldbot/ops/backup.py) in the daily break, before the nightly jobs start (no CPU
@@ -292,7 +295,6 @@ class SchedulerSettings(_Section):
     # before job:backup's overdue mark (outage 2026-11-13: unbounded, it ran to 22:47 and the backup failed as overdue)
     backup: ScheduleSettings = ScheduleSettings(kind="daily", at="22:15", max_late_hours=20)
     restore_drill: ScheduleSettings = ScheduleSettings(kind="weekly", at="10:00", weekday=6, max_late_hours=30)
-    attribution: ScheduleSettings = ScheduleSettings(kind="daily", at="23:50", max_late_hours=20)
     # ADR 0105 (ii): the reference account's broker M1 (bars_1m_broker, filled by feed_reconcile at 23:20) copied into
     # raw/broker_m1/ daily, the previous and current month, sha256 per file and a gap log (goldbot/data/broker_capture.py)
     broker_m1_copy: ScheduleSettings = ScheduleSettings(kind="daily", at="23:55", weekdays=[0, 1, 2, 3, 4],
@@ -323,9 +325,6 @@ class SchedulerSettings(_Section):
     # next weekly sync. After the Mac's launchd publish (09:15 Mac local time, 08:15-09:15 UTC); no read while it is empty
     registry_outbox: ScheduleSettings = ScheduleSettings(kind="daily", at="10:20", max_late_hours=12,
                                                          run_if_never_run=True)
-    # prereg-2026-10-28-tv-author-ideas.md section 6: the shadow score of the followed authors' live ideas
-    # (goldbot/research/tv_ideas.py), after feed_reconcile has stored the broker's M1 and nightly_costs the cost table
-    tva_scores: ScheduleSettings = ScheduleSettings(kind="daily", at="23:35", max_late_hours=20)
     # N-3 (prereg-2026-11-07-n3-har.md): the next trading day's HAR range forecast from bars visible at the 22:00 UTC
     # close (goldbot/research/har_abstention.py); before the winter reopen at 23:00. A missed night refuses learning
     # entries (har_unavailable), so it runs once late and on first sight
@@ -340,16 +339,9 @@ class SchedulerSettings(_Section):
     # BACKLOG 212: the news collector's coverage readout and outage dq_events (goldbot/data/news_coverage.py)
     news_coverage: ScheduleSettings = ScheduleSettings(kind="daily", at="06:05", max_late_hours=20,
                                                        run_if_never_run=True)
-    # the weekly review (goldbot/research/weekly_review.py, architect plan 2026-11-13 item 2): Saturday after the
-    # research director (12:30), so the director's next run consumes its action list; the Sunday digest counts it
-    weekly_review: ScheduleSettings = ScheduleSettings(kind="weekly", at="13:00", weekday=5, max_late_hours=30)
     # owner directive 2026-11-18, build 2 (goldbot/research/arm_lifecycle.py): the kill-only read and decision per demo
     # arm after the 06:15 daily review (whose replay-parity step it reads); a late run still decides
     arm_lifecycle: ScheduleSettings = ScheduleSettings(kind="daily", at="06:25", max_late_hours=12)
-    # autonomous cycle 2026-12-05 (goldbot/research/twin_report.py): the report-only arm-vs-random-twin table per demo
-    # learning cohort arm, after arm_lifecycle (06:25) and monthly_review (06:30); first sight runs it once
-    twin_report: ScheduleSettings = ScheduleSettings(kind="daily", at="06:40", max_late_hours=12,
-                                                     run_if_never_run=True)
     # R142: the monthly review (goldbot/ops/monthly_review.py), daily after the 06:15 daily review: the 1st builds the
     # calendar month (UTC) before it, after its last day's 23:25 broker_ledger snapshot; a later tick builds it when the
     # 1st was missed (within monthly_review.catch_up_days) or failed, and retries every post that has not gone out. A
@@ -359,39 +351,11 @@ class SchedulerSettings(_Section):
     # closes; a run with no new weekend hold writes nothing. After broker_ledger (23:25)
     swap_reconcile: ScheduleSettings = ScheduleSettings(kind="daily", at="23:45", max_late_hours=20,
                                                         run_if_never_run=True)
-    # BACKLOG 251 (goldbot/ops/long_history.py): the engine store's complete days appended to the 1d/1w long daily
-    # history after the 21:00 UTC roll, so a live 1d/1w arm's warm-up keeps reaching the engine window. Every day (a
-    # missed weekday is caught up the next evening; an up-to-date file is left untouched); first sight runs it once
-    long_history_refresh: ScheduleSettings = ScheduleSettings(kind="daily", at="21:40", max_late_hours=20,
-                                                              run_if_never_run=True)
-    # ADR 0090: the brain's bounded discovery search (goldbot/research/autodisc/discovery.py) in a niced child process,
-    # from 01:00, killed at budget_s + kill_grace_s (5,700 s: 03:35 on time, 04:05 UTC at worst after a 02:30 late
-    # start, which overlaps the 03:40 journal_compact); never caught up into the London open
-    discovery_nightly: ScheduleSettings = ScheduleSettings(kind="daily", at="01:00", max_late_hours=1.5)
     # owner 2026-11-20 ("feedback must close itself"; goldbot/ops/findings.py): every row of config/findings.yaml
     # re-measured on the brain's data after the morning reviews (daily_review 06:15, arm_lifecycle 06:25, monthly_review
     # 06:30, loop_check 07:05); a new, regressed, closed or past-due row is announced once a day on the status issue
     findings_check: ScheduleSettings = ScheduleSettings(kind="daily", at="07:15", max_late_hours=12,
                                                         run_if_never_run=True)
-    # owner 2026-11-24 (goldbot/research/self_retrain.py): the weekly per-arm meta-label filter retrain on the
-    # exploration replay labels, Sunday (the retired H-62 meta-labeller's day) after the 10:00 restore drill and before
-    # the 18:00 calendar fetch and the 22:00 open; data cutoff Friday 21:00 UTC, activation at the Sunday open
-    self_retrain: ScheduleSettings = ScheduleSettings(kind="weekly", at="15:00", weekday=6, max_late_hours=6,
-                                                      run_if_never_run=True)
-    # ADR 0106 decision 7 (goldbot/research/monthly_walkforward.py): the monthly walk-forward refit of record on the
-    # 1st, window ending 00:00 UTC that day; after journal_compact (03:40) and before the 06:05-07:15 morning jobs, clear
-    # of the 01:00-04:05 discovery window. Writes run manifests, never promotes. Late by up to 20 h still runs that day
-    monthly_walkforward: ScheduleSettings = ScheduleSettings(kind="monthly", at="04:30", day=1, max_late_hours=20)
-    # sr-v4 Phase B (goldbot/ops/sr_v4_cost_inputs.py): the next session day's slip rows + DTB3, written in the hour
-    # before the 17:00 New York roll (21:00-22:00 UTC in winter, 20:00-21:00 in US summer; each slot writes only inside
-    # its window). Sun-Thu (Friday's next session day is Monday, written Sunday); ahead of tick_record at 21:10
-    sr_v4_cost_inputs: ScheduleSettings = ScheduleSettings(kind="daily", at="21:05", weekdays=[0, 1, 2, 3, 6],
-                                                           max_late_hours=0.9)
-    sr_v4_cost_inputs_summer: ScheduleSettings = ScheduleSettings(kind="daily", at="20:05", weekdays=[0, 1, 2, 3, 6],
-                                                                  max_late_hours=0.9)
-    # prereg-2026-11-29 sr-v4 rev 9 item (9) (goldbot/research/sr_v4_harm.py): the H-v0 harm watch after the 23:10 r2
-    # labelling, clear of the 01:00-04:05 discovery window
-    sr_v4_harm: ScheduleSettings = ScheduleSettings(kind="daily", at="00:20", max_late_hours=20)
     # geo_label, geo_finetune and geo_refit (geo-v1) have no slot: geo-v1 closed 2026-12-12 on its history read
     # ABSTAIN (docs/research/prereg-2026-12-11-geo-v1.md section 5) and its jobs left the scheduler 2026-12-14
     # rl_shadow, rl_targets and rl_update (rl-v1, H-112) have no slot: rl-v1 closed by dependency 2026-12-05
@@ -1666,8 +1630,9 @@ class ShadowSettings(_Section):
 INTRADAY_LIVE: tuple[Timeframe, ...] = ("1m", "5m", "15m", "30m", "1h", "4h")
 # BACKLOG 144: blockers 1-3, 5 and 6 are closed (engine/long_bars.py, ADR 0081: quant-reviewer APPROVE 2026-11-14,
 # research's 1d/1w filter enforced in arm_rules, BACKLOG 252/254); 4 by the long-history refresh, preflight and alert
-# (ops/long_history.py, BACKLOG 251). This one stays open
+# (ops/long_history.py, BACKLOG 251), open again since its unread nightly job was retired (2026-12-31)
 GO_LIVE_BLOCKERS_1D_1W = (
+    "the long-history refresh is not scheduled (retired 2026-12-31: RUNBOOK 'Long daily history' brings it back)",
     "a CONFIRM pass and trading-safety sign-off on the settings diff",
 )
 

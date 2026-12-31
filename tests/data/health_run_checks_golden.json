@@ -111,11 +111,6 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:attribution",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:backup",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -147,11 +142,6 @@
   ],
   [
    "job:daily_review",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:discovery_nightly",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -191,27 +181,12 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:long_history_refresh",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:loop_check",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:model_watch",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:monthly_review",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:monthly_walkforward",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -226,17 +201,7 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:recalibrate",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:registry_outbox",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:research_director",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -247,26 +212,6 @@
   ],
   [
    "job:saturday_retrain",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:self_retrain",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:sr_v4_cost_inputs",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:sr_v4_cost_inputs_summer",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:sr_v4_harm",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -282,26 +227,6 @@
   ],
   [
    "job:tick_record_winter",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:tournament",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:tva_scores",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:twin_report",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:weekly_review",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -680,11 +605,6 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:attribution",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:backup",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -716,11 +636,6 @@
   ],
   [
    "job:daily_review",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:discovery_nightly",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -760,27 +675,12 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:long_history_refresh",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:loop_check",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:model_watch",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:monthly_review",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:monthly_walkforward",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -795,17 +695,7 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:recalibrate",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:registry_outbox",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:research_director",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -816,26 +706,6 @@
   ],
   [
    "job:saturday_retrain",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:self_retrain",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:sr_v4_cost_inputs",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:sr_v4_cost_inputs_summer",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:sr_v4_harm",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
@@ -851,26 +721,6 @@
   ],
   [
    "job:tick_record_winter",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:tournament",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:tva_scores",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:twin_report",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:weekly_review",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],

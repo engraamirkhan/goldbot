@@ -5,7 +5,9 @@ Design rule (engine/long_bars.py): "a live 1d/1w arm warms up from `<data_root>/
 (`history_gap:<tf>`)". Nothing kept that file current, so a day after the last manual copy a live arm was held back for
 good. Here:
 
-- `refresh_job` (scheduler `long_history_refresh`, every evening after the 21:00 UTC roll): the store's complete days
+- `refresh_job` (NOT SCHEDULED since 2026-12-31: after 48 runs, none failed, it still read OK on `no_file`: the file is copied by
+  hand for a 1d/1w go-live that never came, and the settings refuse 1d/1w; config.GO_LIVE_BLOCKERS_1D_1W keeps them
+  refused until it is scheduled again, RUNBOOK 'Long daily history'): the store's complete days
   after the file's last row, in the engine-only file under settings `engine.long_history_dir` (raw/engine_daily: never
   the research file raw/daily/bars, quant review 2026-11-14), built by the engine's own `long_bars.daily_from_1m` from the release and the traded
   broker's minutes (the engine's history), appended with an atomic write. Point in time: a day is appended only once

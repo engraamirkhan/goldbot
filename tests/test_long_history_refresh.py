@@ -8,8 +8,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from goldbot.config import GO_LIVE_BLOCKERS_1D_1W, load_settings
+from goldbot.config import GO_LIVE_BLOCKERS_1D_1W, EngineSettings, load_settings
 from goldbot.data.resample import BAR_COLUMNS
 from goldbot.engine import long_bars
 from goldbot.ops import health, long_history
@@ -126,10 +127,12 @@ def test_no_day_dated_inside_the_sealed_holdout_is_ever_appended(tmp_path):
     assert [f"{t:%Y-%m-%d}" for t in pd.read_parquet(path)["visible_at"].iloc[-2:]] == ["2025-09-29", "2025-09-30"]
 
 
-def test_the_refresh_is_a_scheduled_job_with_its_settings_entry():
-    assert "long_history_refresh" in JOBS
-    s = SETTINGS.scheduler.long_history_refresh
-    assert (s.kind, s.at) == ("daily", "21:40")
+def test_1d_1w_stay_refused_while_the_refresh_is_not_scheduled():
+    """Retired 2026-12-31: it read OK on `no_file` every night, for a file nothing reads. The guard names it instead."""
+    assert "long_history_refresh" not in JOBS and "long_history_refresh" not in type(SETTINGS.scheduler).model_fields
+    assert any("long-history refresh" in b for b in GO_LIVE_BLOCKERS_1D_1W)
+    with pytest.raises(ValueError, match="long-history refresh is not scheduled"):
+        EngineSettings(timeframes_live=["1d"])
 
 
 class FakeStore:
@@ -197,7 +200,3 @@ def test_the_engine_publishes_a_held_back_long_arm_with_the_first_close_it_was_h
     pub = long_bars.published(SimpleNamespace(long=state))         # type: ignore[arg-type]
     assert pub == {"long_history_gap": {"x-1d": {"tf": "1d", "reason": long_bars.SHORT, "since": t0.isoformat()}}}
     assert long_bars.published(None) == {"long_history_gap": {}}
-
-
-def test_the_long_history_refresh_blocker_has_left_the_go_live_list():
-    assert not any("long-history refresh" in b for b in GO_LIVE_BLOCKERS_1D_1W)

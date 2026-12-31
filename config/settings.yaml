@@ -27,7 +27,7 @@ timeframes:
 # settings validator until the go-live blockers (docs/backlog.d engine-1d-1w-golive) are closed.
 engine:
   timeframes_live: [1m, 5m, 15m, 30m, 1h, 4h]
-  # engine-only (the long_history_refresh job appends live minutes to it): never raw/daily, the research file
+  # engine-only (ops/long_history.py appends live minutes to it, not scheduled since 2026-12-31): never raw/daily, the research file
   long_history_dir: raw/engine_daily
   # backlog 155: a warm start with fewer 1m bars from the store refuses entries (history_short) until the window holds
   # them; 120 bars of 4h, the longest decision timeframe. Weekday gold only (engine/history.py); 0 turns it off
@@ -210,16 +210,11 @@ costs:
 scheduler:
   nightly_costs:    { kind: daily,   at: "23:10", weekdays: [0, 1, 2, 3, 4], max_late_hours: 8 }
   saturday_retrain: { kind: weekly,  at: "06:00", weekday: 5, max_late_hours: 30 }
-  tournament:       { kind: weekly,  at: "12:00", weekday: 5, max_late_hours: 30 }   # population round after the retrain
-  research_director: { kind: weekly, at: "12:30", weekday: 5, max_late_hours: 30 }   # weekly research plan after the population round
-  model_watch:      { kind: daily,   at: "23:30", max_late_hours: 20 }                  # CUSUM on new champions
   calendar_archive: { kind: daily,   at: "06:10", max_late_hours: 20 }                  # Forex Factory week -> calendar_events
   calendar_archive_sunday: { kind: weekly, at: "18:00", weekday: 6, max_late_hours: 3 }  # the new week before the Sunday open
-  recalibrate:      { kind: weekly,  at: "11:30", weekday: 5, max_late_hours: 30 }   # P9: bounded calibrator refit after the retrain
   drift_watch:      { kind: daily,   at: "23:40", max_late_hours: 20 }                  # PSI, calibration, CUSUM halts (M26/M27)
   backup:           { kind: daily,   at: "22:15", max_late_hours: 20 }                  # restic -> Oracle Object Storage (ops/backup.py); after tick_record_winter, whose ticks.job_budget_s bounds it
   restore_drill:    { kind: weekly,  at: "10:00", weekday: 6, max_late_hours: 30 }      # Sunday: restore latest to a temp dir and verify
-  attribution:      { kind: daily,   at: "23:50", max_late_hours: 20 }                  # R by family/session/regime/cost -> state/attribution.json
   broker_m1_copy:   { kind: daily,   at: "23:55", weekdays: [0, 1, 2, 3, 4], max_late_hours: 20, run_if_never_run: true }   # ADR 0105 (ii): reference broker M1 (bars_1m_broker) -> raw/broker_m1/, sha256 per file, gap log; a missed session day fails it
 
   feed_reconcile:   { kind: daily,   at: "23:20", weekdays: [0, 1, 2, 3, 4], max_late_hours: 8 }   # D12: engine bars vs broker M1, last day; re-pulls broker M1 holes over 7 days
@@ -230,24 +225,14 @@ scheduler:
   daily_review:     { kind: daily,   at: "06:15", max_late_hours: 12 }                  # learning-ops review after the nightly learner, before the 06:45 owner report
   loop_check:       { kind: daily,   at: "07:05", max_late_hours: 12, run_if_never_run: true }   # R140 feedback-loop check -> `ci-loop` GitHub issue when a writer is stale or failing
   registry_outbox:  { kind: daily,   at: "10:20", max_late_hours: 12, run_if_never_run: true }   # incident 2026-11-18: read the registry release (read-only) and clear state/registry_outbox/ once it holds the outbox's rows; after the Mac's publish at 09:15 Mac local time; no read while the outbox is empty
-  tva_scores:       { kind: daily,   at: "23:35", max_late_hours: 20 }                  # TradingView author ideas shadow score (prereg-2026-10-28 section 6), after feed_reconcile and nightly_costs
   har_days:         { kind: daily,   at: "22:05", max_late_hours: 20, run_if_never_run: true }   # N-3 HAR forecast for the next trading day from bars visible at 22:00 UTC (prereg-2026-11-07-n3-har.md); a missed night refuses learning entries (har_unavailable)
   har_days_retry:   { kind: daily,   at: "22:35", max_late_hours: 20 }   # the same job again: writes the row when 22:05 failed; a row 22:05 wrote is kept (INSERT OR IGNORE)
   journal_compact:  { kind: daily,   at: "03:40", max_late_hours: 20, run_if_never_run: true }   # BACKLOG 170: closed months of the decisions journal -> one part each (goldbot/data/compact.py); never the open month
   news_coverage:    { kind: daily,   at: "06:05", max_late_hours: 20, run_if_never_run: true }   # BACKLOG 212: news collector coverage readout; a > 12 h open-market gap between polls -> dq_events warning (goldbot/data/news_coverage.py)
-  weekly_review:    { kind: weekly,  at: "13:00", weekday: 5, max_late_hours: 30 }   # weekly review after research_director: ranked action list (aux.db review_actions) the next director run consumes
   arm_lifecycle:    { kind: daily,   at: "06:25", max_late_hours: 12 }   # build 2 (goldbot/research/arm_lifecycle.py): kill-only: per demo arm net GBP, fills, mean R, fill-replay gap, excess of its replayed candidates over its control's replay labels -> aux.db arm_lifecycle_reads; RETIRE by e-process or kill rule (engine retires it within a minute), else HOLD
-  twin_report:      { kind: daily,   at: "06:40", max_late_hours: 12, run_if_never_run: true }   # cycle 2026-12-05 (goldbot/research/twin_report.py): REPORT ONLY (K 0): per demo learning cohort arm x broker, matched/unmatched candidates, cell excess R (cumulative and same-day twin, settled days only), day-clustered bootstrap CI (unadjusted, descriptive), ~money per R (account currency) -> aux.db twin_report; not the G3 read; never decides, retires or freezes (the cohort arms are spec-retired, so arm_lifecycle never reads them)
   swap_reconcile:   { kind: daily,   at: "23:45", max_late_hours: 20, run_if_never_run: true }   # BACKLOG 175 (goldbot/ops/swap_reconcile.py): weekend crypto holds' broker swap vs the seven-night projection -> aux.db, health swap_reconcile; no weekend hold, nothing written
   monthly_review:   { kind: daily,   at: "06:30", max_late_hours: 20 }   # R142 (goldbot/ops/monthly_review.py): the 1st reviews the UTC month before (after its last 23:25 broker_ledger snapshot); later ticks build it when missed (monthly_review.catch_up_days) or failed and retry unsent posts; a done month is a no-op
-  long_history_refresh: { kind: daily, at: "21:40", max_late_hours: 20, run_if_never_run: true }   # BACKLOG 251 (goldbot/ops/long_history.py): the store's complete days appended to raw/daily/bars/<symbol>_1d.parquet after the 21:00 UTC roll (the 1d/1w warm-up); an up-to-date file is left untouched
-  discovery_nightly: { kind: daily, at: "01:00", max_late_hours: 1.5 }   # ADR 0090 (goldbot/research/autodisc/discovery.py): bounded G2 search in a niced child, 01:00 + budget_s + kill_grace_s (5,700 s) = 03:35 on time; worst case 04:05 UTC (a start at 02:30, the max_late, + 5,700 s), so a late start overlaps the 03:40 journal_compact; never caught up into London. Keep 01:00-04:05 UTC free of any job that must run on time (heartbeat or trading path): the scheduler is single-threaded (SRE 2026-11-18)
   findings_check:   { kind: daily,   at: "07:15", max_late_hours: 12, run_if_never_run: true }   # owner 2026-11-20 (goldbot/ops/findings.py): every config/findings.yaml row re-measured on the brain's data -> aux.db findings_history; a new, regressed, closed or past-due row is announced once a day on issue #34
-  self_retrain:     { kind: weekly,  at: "15:00", weekday: 6, max_late_hours: 6, run_if_never_run: true }   # owner 2026-11-24 (goldbot/research/self_retrain.py): Sunday per-arm meta-label filter retrain on the replay labels (cutoff Friday 21:00, activation at the Sunday 22:00 open); run record aux.db self_retrain_runs, health self_retrain
-  monthly_walkforward: { kind: monthly, at: "04:30", day: 1, max_late_hours: 20 }   # ADR 0106 decision 7 (goldbot/research/monthly_walkforward.py): walk-forward refit of record on the 1st, window ending 00:00 UTC that day; each model_quality.monthly_trainers entry writes run manifests (models/manifests/); never promotes; after journal_compact, clear of the 01:00-04:05 discovery window
-  sr_v4_cost_inputs: { kind: daily, at: "21:05", weekdays: [0, 1, 2, 3, 6], max_late_hours: 0.9 }   # sr-v4 Phase B (goldbot/ops/sr_v4_cost_inputs.py): next session day's sr_v4_live_slip rows + DTB3, written in the hour before the 17:00 New York roll (winter 21:00-22:00 UTC; outside it the slot skips); Sun-Thu; health cost_feed_stale
-  sr_v4_cost_inputs_summer: { kind: daily, at: "20:05", weekdays: [0, 1, 2, 3, 6], max_late_hours: 0.9 }   # ... the same job in the US-summer hour (20:00-21:00 UTC); one of the two slots skips every day
-  sr_v4_harm:       { kind: daily,   at: "00:20", max_late_hours: 20 }   # prereg sr-v4 rev 9 (9) (goldbot/research/sr_v4_harm.py): H-v0 harm watch of (icm-probe, RBR15) after the 23:10 r2 labelling; one step per candidate, M >= 25 -> sr_v4_gate_suspended (never a demotion); trailing 20-day rate > 22/day -> harm_watch_out_of_envelope + health sr_v4_harm WARN
   # geo_label, geo_finetune, geo_refit: no slot since 2026-12-14 (geo-v1 closed 2026-12-12 on its history read ABSTAIN, docs/research/prereg-2026-12-11-geo-v1.md section 5; goldbot/ops/learning_contract.py fails health if one is scheduled again)
   # rl_shadow, rl_targets, rl_update: no slot since 2026-12-11 (rl-v1 closed by dependency 2026-12-05, docs/research/prereg-2026-11-30-rl-v1.md; goldbot/ops/learning_contract.py fails health if one is scheduled again)
   cost_refresh_check: { kind: daily, at: "00:05", weekdays: [1, 2, 3, 4, 5], max_late_hours: 0.75 }   # ADR 0084 point 6 (goldbot/ops/cost_refresh.py): cost_of_record.refresh_due over the trailing 10 session days vs the v3 table in force, and v1's broker x session cells vs what a screen charges for them (ArmCosts.charged_round_trip_usd, trusted overshoot); cells under 30 fills / 5 days are thin, never due; after each weekday nightly_costs, read-only, result in the job record only (health costs:refresh_due, WARN-only); never caught up into the 01:00 discovery window

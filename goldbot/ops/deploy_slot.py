@@ -5,13 +5,17 @@ so). Whoever plans one records it on the brain (state/health_outages.db `deploy_
 (goldbot/ops/checks/deploy_slot.py) compares it with what the host runs GRACE_MIN after the time. The record starts
 nothing: the deploy itself is still run by hand, by a timer or by goldbot-deploy-all.
 
-One open plan per host: a new one supersedes it. A plan ends as `met`, `superseded`, `cancelled` or `reclaimed`.
+Three kinds, at most one open plan of each per host (a new one supersedes it):
+  plan      somebody recorded it with the CLI below
+  approved  a version approved on Telegram: DeployWatch.approve (goldbot/ops/deploy.py) records it, due at once
+  drill     a test of this alert (`--drill`): it says so wherever it is told, and ends by itself DRILL_FOR after it was due
+A plan ends as `met`, `superseded`, `cancelled`, `reclaimed` or, a drill, `drilled`.
 
 Restart holds: goldbot-deploy refuses a forward deploy in the windows below, on purpose, so the grace period does not run
 inside them (`deadline`).
 
 CLI, as the service user on the brain (in /opt/goldbot):
-  python -m goldbot.ops.deploy_slot plan <40-hex sha> --at 2026-12-10T21:00Z --host brain [--host icm-demo ...]
+  python -m goldbot.ops.deploy_slot plan <40-hex sha> --at 2026-12-10T21:00Z --host brain [--host icm-demo ...] [--drill]
   python -m goldbot.ops.deploy_slot show
   python -m goldbot.ops.deploy_slot cancel <host>
 """
@@ -20,8 +24,10 @@ from __future__ import annotations
 import argparse
 import logging
 import re
+import sqlite3
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Mapping
 
@@ -39,6 +45,7 @@ ON_ISSUE = (NAME, "deploy_approval")     # the alerts IssueNotes posts: a plan o
 BRAIN = "brain"
 TABLE = "deploy_plan"
 GRACE_MIN = 30                       # goldbot-deploy-all allows a host 10 min; a box's commit is read every 10 min
+DRILL_FOR = pd.Timedelta(hours=1)
 MAX_AHEAD = pd.Timedelta(days=14)    # a later time is taken for a typing error
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # goldbot-deploy.sh ENGINE_HOLD, ENGINE_HOLD_FRI and MARKET_FROM_H..MARKET_TO_H (tested): UTC minutes of a weekday
@@ -46,10 +53,12 @@ ENGINE_HOLD = ((420, 600), (750, 930))
 ENGINE_HOLD_FRI = ((1200, 1320),)
 BRIDGE_HOLD = ((420, 1260),)
 _DDL = (f"CREATE TABLE IF NOT EXISTS {TABLE} (id INTEGER PRIMARY KEY, host TEXT NOT NULL, sha TEXT NOT NULL, "
-        "at_ns INTEGER NOT NULL, planned_ns INTEGER NOT NULL, closed TEXT, closed_ns INTEGER)",
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_open ON {TABLE} (host) WHERE closed IS NULL")
+        "at_ns INTEGER NOT NULL, planned_ns INTEGER NOT NULL, closed TEXT, closed_ns INTEGER, "
+        "kind TEXT NOT NULL DEFAULT 'plan')")
+_HAS_KIND = f"SELECT 1 FROM pragma_table_info('{TABLE}') WHERE name = 'kind'"
 
-Closed = Literal["met", "superseded", "cancelled", "reclaimed"]
+Closed = Literal["met", "superseded", "cancelled", "reclaimed", "drilled"]
+Kind = Literal["plan", "approved", "drill"]
 
 
 class Plan(FrozenRecord):
@@ -59,6 +68,24 @@ class Plan(FrozenRecord):
     at: UtcTimestamp
     planned: UtcTimestamp
     closed: Closed | None = None
+    kind: Kind = "plan"
+
+    @property
+    def line(self) -> str:
+        """Its health line, after "deploy_slot:"."""
+        return self.host if self.kind == "plan" else f"{self.kind}:{self.host}"
+
+
+@contextmanager
+def _writing(state_dir: str | Path) -> Iterator[sqlite3.Connection]:
+    """The table of 2026-12-30 had no `kind` and one open plan per host. The index keeps its name, so a version from
+    before still opens the file after a rollback."""
+    with health_store.writing(state_dir, _DDL) as con:
+        if con.execute(_HAS_KIND).fetchone() is None:
+            con.execute(f"ALTER TABLE {TABLE} ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
+            con.execute(f"DROP INDEX IF EXISTS {TABLE}_open")
+        con.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {TABLE}_open ON {TABLE} (host, kind) WHERE closed IS NULL")
+        yield con
 
 
 def _utc(ns: int) -> pd.Timestamp:
@@ -66,13 +93,14 @@ def _utc(ns: int) -> pd.Timestamp:
 
 
 def _plans(state_dir: str | Path, where: str, *params: int) -> list[Plan]:
-    got = health_store.rows(state_dir, TABLE, f"SELECT id, host, sha, at_ns, planned_ns, closed FROM {TABLE} "
+    kind = "kind" if health_store.rows(state_dir, TABLE, _HAS_KIND) else "'plan'"
+    got = health_store.rows(state_dir, TABLE, f"SELECT id, host, sha, at_ns, planned_ns, closed, {kind} FROM {TABLE} "
                                               f"WHERE {where} ORDER BY host, id", params)
-    return [Plan(id=i, host=h, sha=s, at=_utc(at), planned=_utc(p), closed=c) for i, h, s, at, p, c in got]
+    return [Plan(id=i, host=h, sha=s, at=_utc(at), planned=_utc(p), closed=c, kind=k) for i, h, s, at, p, c, k in got]
 
 
 def open_plans(state_dir: str | Path) -> list[Plan]:
-    """The plans not ended yet, at most one per host. Raises sqlite3.Error or ValueError when unreadable."""
+    """The plans not ended yet, at most one of each kind per host. Raises sqlite3.Error or ValueError when unreadable."""
     return _plans(state_dir, "closed IS NULL")
 
 
@@ -80,25 +108,26 @@ def met_since(state_dir: str | Path, since: pd.Timestamp) -> list[Plan]:
     return _plans(state_dir, "closed = 'met' AND closed_ns >= ?", int(since.value))
 
 
-def plan(state_dir: str | Path, host: str, sha: str, at: pd.Timestamp, *, now: pd.Timestamp) -> Plan | None:
-    """Record the plan; returns the open plan of the host it supersedes, if any."""
-    old = next((p for p in open_plans(state_dir) if p.host == host), None)
-    with health_store.writing(state_dir, *_DDL) as con:
-        con.execute(f"UPDATE {TABLE} SET closed = 'superseded', closed_ns = ? WHERE host = ? AND closed IS NULL",
-                    (int(now.value), host))
-        con.execute(f"INSERT INTO {TABLE} (host, sha, at_ns, planned_ns) VALUES (?, ?, ?, ?)",
-                    (host, sha, int(at.value), int(now.value)))
+def plan(state_dir: str | Path, host: str, sha: str, at: pd.Timestamp, *, now: pd.Timestamp, kind: Kind = "plan"
+         ) -> Plan | None:
+    """Record the plan; returns the host's open plan of the same kind it supersedes, if any."""
+    old = next((p for p in open_plans(state_dir) if p.host == host and p.kind == kind), None)
+    with _writing(state_dir) as con:
+        con.execute(f"UPDATE {TABLE} SET closed = 'superseded', closed_ns = ? WHERE host = ? AND kind = ? AND closed IS NULL",
+                    (int(now.value), host, kind))
+        con.execute(f"INSERT INTO {TABLE} (host, sha, at_ns, planned_ns, kind) VALUES (?, ?, ?, ?, ?)",
+                    (host, sha, int(at.value), int(now.value), kind))
     return old
 
 
 def close(state_dir: str | Path, plan_id: int, how: Closed, *, now: pd.Timestamp) -> None:
-    with health_store.writing(state_dir, *_DDL) as con:
+    with _writing(state_dir) as con:
         con.execute(f"UPDATE {TABLE} SET closed = ?, closed_ns = ? WHERE id = ? AND closed IS NULL",
                     (how, int(now.value), plan_id))
 
 
 def cancel(state_dir: str | Path, host: str, *, now: pd.Timestamp) -> bool:
-    """End the host's open plan; False when it has none."""
+    """End the host's open plans, of every kind; False when it has none."""
     got = [p for p in open_plans(state_dir) if p.host == host]
     for p in got:
         close(state_dir, p.id, "cancelled", now=now)
@@ -170,9 +199,13 @@ class IssueNotes:
             return
         for w in self._waiting.values():
             w.tries += 1
-        lines = [f"- {n}: {w.reason}" for n, w in sorted(self._waiting.items())]
+        drill, parts = f"{NAME}:drill:", []
+        for head, test in (("A planned or approved deploy did not run", False),
+                           ("Drill: a test of the missed-deploy alert, not a fault", True)):
+            lines = [f"- {n}: {w.reason}" for n, w in sorted(self._waiting.items()) if n.startswith(drill) is test]
+            parts += [f"**{head}**\n\n" + "\n".join(lines)] if lines else []
         try:
-            to[0].comment(to[1], "**A planned or approved deploy did not run**\n\n" + "\n".join(lines))
+            to[0].comment(to[1], "\n\n".join(parts))
         except Exception as exc:                 # noqa: BLE001
             if getattr(exc, "status", None) is not None:
                 log.warning("deploy slot note refused by GitHub (%s)", exc)
@@ -230,7 +263,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("sha")
     p.add_argument("--at", required=True, help="UTC time with its zone, e.g. 2026-12-10T21:00Z")
     p.add_argument("--host", action="append", required=True, help="brain, or an MT5 box's drift name; repeatable")
-    c = sub.add_parser("cancel", help="end the host's open plan")
+    p.add_argument("--drill", action="store_true", help="a test of the alert: told as one, ends by itself")
+    c = sub.add_parser("cancel", help="end the host's open plans, an approved version's and a drill's too")
     c.add_argument("host")
     s = sub.add_parser("show")
     for x in (p, c, s):
@@ -244,8 +278,8 @@ def main(argv: list[str]) -> int:
             print(f"refused: {why}", file=sys.stderr)
             return 2
         for h in a.host:
-            old = plan(a.state_dir, h, a.sha, at, now=now)
-            print(f"{h}: {a.sha[:8]} planned for {at:%Y-%m-%d %H:%M} UTC; told if it does not run it {GRACE_MIN} min "
+            old = plan(a.state_dir, h, a.sha, at, now=now, kind="drill" if a.drill else "plan")
+            print(f"{'DRILL, ' if a.drill else ''}{h}: {a.sha[:8]} planned for {at:%Y-%m-%d %H:%M} UTC; told if it does not run it {GRACE_MIN} min "
                   "later (restart holds not counted)" +
                   (f"; replaces {old.sha[:8]} planned for {old.at:%Y-%m-%d %H:%M} UTC" if old else ""))
         return 0
@@ -253,7 +287,7 @@ def main(argv: list[str]) -> int:
         print(f"cancelled {a.host}" if cancel(a.state_dir, a.host, now=now) else f"no open plan for {a.host}")
         return 0
     for o in (got := open_plans(a.state_dir)):
-        print(f"{o.host}: {o.sha[:8]} planned for {o.at:%Y-%m-%d %H:%M} UTC")
+        print(f"{o.line}: {o.sha[:8]} planned for {o.at:%Y-%m-%d %H:%M} UTC")
     if not got:
         print("no deploy planned")
     return 0

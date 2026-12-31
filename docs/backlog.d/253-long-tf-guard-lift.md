@@ -10,3 +10,4 @@ status: 'auto-trigger (sweep 2026-11-14): fires when the evaluator records a 1d/
   may run on demo. Acceptance: a 1d/1w arm with a CONFIRM pass and a passing lot fit; the settings diff that lists
   1d/1w in `engine.timeframes_live` and empties `GO_LIVE_BLOCKERS_1D_1W` signed off by the trading-safety-reviewer in
   the same change; `tests/test_engine_replay_identity.py` still byte-identical for the existing arms.
+  Since 2026-12-31 the same change also schedules the long-history refresh again (RUNBOOK 'Long daily history').
