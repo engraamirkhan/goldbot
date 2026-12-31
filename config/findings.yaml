@@ -1303,7 +1303,7 @@ findings:
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a crash test
     # of the warm start, actionable without a box
     source: "quant and data-engineer review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md What remains 3): move_rows writes the quarantine copy before it rewrites the table; the snapshot drops a version still in its table, the engine's warm start (engine/history.py) does not read bars_quarantine at all"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-31, evidence: "goldbot/engine/history.py _read_minutes: every stored 1m read of the engine leaves out the versions bars_quarantine names, so a crash inside move_rows cannot feed one; an unreadable quarantine refuses entries and leaves exits running. Trading-safety and quant GO at the reviewed commit after one NO-GO each (tests/test_engine_quarantine_warm_start.py). Left over: QUARANTINE-KEY-COLLISION, WARMSTART-CUTOVER-LOST"}}
 
   - id: BOXLEARN-V2-PREFLIGHT
     title: The box-learn-v2 read passes a full preflight in its own environment before anything is booked
@@ -2039,4 +2039,20 @@ findings:
     severity: medium
     due: 2027-02-26
     source: "sre 2026-12-31: a deploy installs no units, so the memory limits and the tunnel back-off were installed by hand and nothing would show one missing. Pass: a daily read-only hash comparison of the installed units and drop-ins with the deployed commit, as a health line"
+    check: {fn: manual, params: {}}
+
+  - id: QUARANTINE-KEY-COLLISION
+    title: The quarantine keeps every bad version of a minute, not one of two that share a bid close
+    owner: data-engineer
+    severity: medium
+    due: 2027-02-26
+    source: "quant review 2026-12-31, proven on 5 minutes: bars_quarantine is keyed by minute, table, reason and bid close, so of two bad versions with the same bid close one is gone from both tables, against the module's rule that nothing is deleted. Rare: it needs two stored versions of a minute. No new quarantine move on bars before this closes. Pass: ask_close, visible_at and available_utc join the key; both versions are kept and named; a re-run after a crash adds no copy"
+    check: {fn: manual, params: {}}
+
+  - id: WARMSTART-CUTOVER-LOST
+    title: A re-read after a failed warm start restores the account's own older minutes
+    owner: implementer
+    severity: low
+    due: 2027-03-31
+    source: "author and trading-safety 2026-12-31: after a failed bar read the cut-over moves to the start of the broker fill, and the later re-read drops the account's own minutes before it for the release's, until a restart. Entries stay refused on a hole over 60 minutes. Pass: the re-read restores the cut-over a clean warm start would give, with a test"
     check: {fn: manual, params: {}}

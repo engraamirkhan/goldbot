@@ -49,6 +49,14 @@ Design rules (trading-safety and quant reviews of 9525b5b8):
   starts and runs its exits instead of crashing. While either holds the store is read again every REFILL_EVERY of
   engine clock (`reread`): a read that succeeds merges its minutes (the engine's own win) and lifts history_read;
   history_short lifts once the window holds the minimum (the broker fill, a re-read or live minutes).
+- A quarantined version is never read (ENGINE-QUARANTINE-WARMSTART). `quarantine.move_rows` writes the quarantine copy
+  before it rewrites the bar table; a crash between the two leaves the bad version in both. Every history read
+  (`_read_minutes`: warm start, re-read, release reload) leaves out the copies `bars_quarantine` names, so it holds
+  what the finished move would leave; an honest later copy of the minute stays. A missing quarantine table names
+  nothing. An unreadable one fails the read closed as above (health names QuarantineReadError), but the warm start
+  keeps the bars as stored: the exits (an orphan's ATR stop) lose nothing to a broken side table, no entry is decided
+  on them, and the re-read that lifts the refusal replaces the minutes that start loaded (`unfiltered`), never one a
+  broker fill or the live feed brought since. A re-read that gives no bars replaces nothing and keeps the refusal.
 - Store reads after the warm start never run on the tick thread (backlog 157: a hung disk stalled every tick of the
   re-read; only the broker's SL/TP protected open trades until the watchdog restarted the service). The re-read and
   the release reload each run on a thread of their own (`StoreRead`), one of each in flight at a time; the tick
@@ -87,6 +95,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.data.calendar import DEFAULT_SESSIONS, SessionTable
+from goldbot.data.quarantine import QuarantineReadError, quarantined_copies
 from goldbot.data.resample import BAR_COLUMNS, ticks_to_1m
 from goldbot.data.ticks import Pace, PullDeferred, pull_day
 from goldbot.data.timeutil import epoch_ns
@@ -551,6 +560,8 @@ class History:
         self.writer: BarWriter | None = None
         self.read_error: str | None = None    # the last store read of the history raised (fail closed: `blocking`)
         self.read_short = False               # the warm start loaded fewer than history_min_bars (`blocking`)
+        # minutes (epoch ns) a warm start loaded with the quarantine unread, still held as loaded; None: no such start
+        self.unfiltered: np.ndarray | None = None
         self.read_at: pd.Timestamp | None = None    # engine clock of the last store read while either holds
         self.reads: dict[str, StoreRead] = {}      # "reread" / "release": the store read in flight, one of each
         self.spawn: Callable[[Callable[[], None]], None] = _thread   # tests run the reads inline
@@ -575,11 +586,17 @@ def warm_start(eng: Engine, now: pd.Timestamp, broker: Any = None) -> int:
         return 0
     h.broker = broker
     lo = now - pd.Timedelta(days=_window_days(eng))
+    rel = own = pd.DataFrame()
+    unread = False
     try:
-        rel, own = _read_store(eng, lo, now)
+        try:
+            rel, own = _read_store(eng, lo, now)
+        except QuarantineReadError as exc:            # the bars read, which of them are bad is unknown
+            read_failed(eng, now, exc)
+            rel, own = _store_reader(eng, lo, now, filtered=False)()
+            unread = True
     except Exception as exc:                          # noqa: BLE001 - fail closed: entries refused, exits run
         read_failed(eng, now, exc)
-        rel = own = pd.DataFrame()
     if not own.empty:
         h.cutover = pd.Timestamp(own["ts_utc"].iloc[0])
     saved = saved_cutover(eng)              # a rebased cut-over (#327 review L2): kept even if its minutes were lost
@@ -591,6 +608,8 @@ def warm_start(eng: Engine, now: pd.Timestamp, broker: Any = None) -> int:
         rel = rel[rel["ts_utc"] < h.cutover] if not rel.empty else rel
     b = pd.concat([x for x in (rel, own) if not x.empty]) if not (rel.empty and own.empty) else pd.DataFrame()
     eng.bars_1m = b.tail(cfg.max_bars_in_memory).reset_index(drop=True) if not b.empty else pd.DataFrame()
+    if unread and not eng.bars_1m.empty:
+        h.unfiltered = epoch_ns(pd.DatetimeIndex(eng.bars_1m["ts_utc"]))
     # a tick stamped inside these minutes is a re-delivery (the terminal's frozen quote after a restart with the market
     # closed or quiet): rebuilding its minute would duplicate the stored one and block entries with duplicate_ts
     eng._history_through = pd.Timestamp(eng.bars_1m["visible_at"].max()) if not eng.bars_1m.empty else None
@@ -615,7 +634,23 @@ def _read_store(eng: Engine, lo: pd.Timestamp, now: pd.Timestamp) -> tuple[pd.Da
     return _store_reader(eng, lo, now)()
 
 
-def _store_reader(eng: Engine, lo: pd.Timestamp, now: pd.Timestamp
+def _read_minutes(store: Store, table: str, source: str, symbol: str, lo: pd.Timestamp, hi: pd.Timestamp, *,
+                  filtered: bool = True) -> pd.DataFrame:
+    """The stored minutes of `table` in [lo, hi) without the copies the quarantine names (`quarantined_copies`). The
+    table is read first: a move running meanwhile has already written the copy of any bad version seen here.
+    `filtered` False: as stored, only for a warm start whose quarantine does not read."""
+    b = store.read(table, source=source, symbol=symbol, start=lo, end=hi)
+    if not filtered:
+        return b
+    bad = quarantined_copies(store, b, source=source, table=table, symbol=symbol, start=lo, end=hi).to_numpy()
+    if not bad.any():
+        return b
+    log.warning("history: %d quarantined minutes still in %s (%s) left out: a quarantine move did not finish, run it "
+                "again", int(bad.sum()), table, source)
+    return b[~bad]
+
+
+def _store_reader(eng: Engine, lo: pd.Timestamp, now: pd.Timestamp, *, filtered: bool = True
                   ) -> Callable[[], tuple[pd.DataFrame, pd.DataFrame]]:
     """`_read_store` as a call that touches no engine state: the store, symbols and keys are taken here, on the tick
     thread, so the call can run on a thread of its own (`StoreRead`)."""
@@ -626,10 +661,10 @@ def _store_reader(eng: Engine, lo: pd.Timestamp, now: pd.Timestamp
     legacy = books.legacy_live_key(eng)  # gold's minutes before the per-account key (broker, its symbol); else None
 
     def read() -> tuple[pd.DataFrame, pd.DataFrame]:
-        rel = _clean(store.read("bars_1m", source=RELEASE_SOURCE, symbol=rel_sym, start=lo, end=now), now)
-        own = store.read(LIVE_TABLE, source=src, symbol=sym, start=lo, end=now)
+        rel = _clean(_read_minutes(store, "bars_1m", RELEASE_SOURCE, rel_sym, lo, now, filtered=filtered), now)
+        own = _read_minutes(store, LIVE_TABLE, src, sym, lo, now, filtered=filtered)
         if legacy is not None:          # S4: the account's own copy of a minute wins (`_clean` keeps the last)
-            old = store.read(LIVE_TABLE, source=legacy[0], symbol=legacy[1], start=lo, end=now)
+            old = _read_minutes(store, LIVE_TABLE, *legacy, lo, now, filtered=filtered)
             own = pd.concat([x for x in (old, own) if not x.empty], ignore_index=True) \
                 if not (old.empty and own.empty) else own
         return rel, _clean(own, now)
@@ -730,8 +765,12 @@ def _absorb_reread(eng: Engine, now: pd.Timestamp) -> bool:
 
 
 def _merge_read(eng: Engine, rel: pd.DataFrame, own: pd.DataFrame) -> bool:
-    """`reread`'s merge of the stored minutes into the window (the engine's own minutes win). True when bars changed."""
-    h = eng.history
+    """`reread`'s merge of the stored minutes into the window (the engine's own minutes win; those a warm start loaded
+    with the quarantine unread, `unfiltered`, are replaced: no entry was decided on them). True when bars changed.
+    Raises when it must replace them and the read gave no bars (a missing data root reads as empty frames)."""
+    h, held = eng.history, eng.bars_1m
+    if h.unfiltered is not None and not held.empty:
+        held = held[~np.isin(epoch_ns(pd.DatetimeIndex(held["ts_utc"])), h.unfiltered)]
     if h.cutover is None and not own.empty:
         h.cutover = pd.Timestamp(own["ts_utc"].iloc[0])
         h.backfill["cutover"] = h.cutover.isoformat()
@@ -740,12 +779,15 @@ def _merge_read(eng: Engine, rel: pd.DataFrame, own: pd.DataFrame) -> bool:
         own = own[own["ts_utc"] >= h.cutover] if not own.empty else own
     new = [x for x in (rel, own) if not x.empty]
     if not new:
+        if h.unfiltered is not None:
+            raise RuntimeError("the store gave no bars to replace those loaded with the quarantine unread")
         return False
-    merged = pd.concat([eng.bars_1m, *new]) if not eng.bars_1m.empty else pd.concat(new)
+    merged = pd.concat([held, *new]) if not held.empty else pd.concat(new)
     merged = merged.drop_duplicates("ts_utc", keep="first").sort_values("ts_utc", kind="stable")
-    n = len(merged) - len(eng.bars_1m)
-    if n <= 0:
+    n = len(merged) - len(held)
+    if n <= 0 and h.unfiltered is None:
         return False
+    h.unfiltered = None
     eng.bars_1m = merged.tail(eng.cfg.max_bars_in_memory).reset_index(drop=True)
     eng._resamplers, eng._ctx_cache, eng._bars_clean = {}, {}, None
     log.warning("history: %d stored minutes re-read into the window", n)
@@ -852,6 +894,9 @@ def _rebase(eng: Engine, f: HistoryFill) -> bool:
     merged = pd.concat([keep, bars]).drop_duplicates("ts_utc", keep="first").sort_values("ts_utc", kind="stable")
     eng.bars_1m = merged.tail(eng.cfg.max_bars_in_memory).reset_index(drop=True)
     eng._resamplers, eng._ctx_cache, eng._bars_clean = {}, {}, None
+    if h.unfiltered is not None:                      # these minutes are the broker's now: a re-read keeps them
+        a, z = epoch_ns(pd.DatetimeIndex([lo, old]))
+        h.unfiltered = h.unfiltered[(h.unfiltered < a) | (h.unfiltered >= z)]
     h.cutover = lo
     h.backfill["cutover"] = lo.isoformat()
     h.backfill["bars"] = int(h.backfill["bars"]) + len(bars)
@@ -1042,7 +1087,7 @@ def reload_release(eng: Engine, now: pd.Timestamp) -> int:
     def read() -> pd.DataFrame:
         got = []
         for lo, hi in spans:
-            rel = _clean(store.read("bars_1m", source=RELEASE_SOURCE, symbol=sym, start=lo, end=hi), now)
+            rel = _clean(_read_minutes(store, "bars_1m", RELEASE_SOURCE, sym, lo, hi), now)
             if not rel.empty:
                 got.append(rel[(rel["ts_utc"] >= lo) & (rel["ts_utc"] < hi)])
         return pd.concat([g for g in got if not g.empty]) if any(not g.empty for g in got) else pd.DataFrame()

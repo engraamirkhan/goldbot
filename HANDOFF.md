@@ -25,6 +25,12 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   December reviews raise one flag for all of them together. A rebuilt box ties from the last read before the loss, and the verdict says so.
 - Register: 21 rows due 2027-01-08 to 01-15 that need a rebuilt box, a live engine or a later wave moved to 2027-02-26 or 2027-03-31, each
   with what stays exposed. Nine more rows now block a live unlock.
+- The engine never reads a quarantined 1m version (ENGINE-QUARANTINE-WARMSTART). Its warm start, re-read and release reload leave out the
+  copies `bars_quarantine` names, so a crash in the middle of `quarantine.move_rows` changes nothing it holds. A warning in the engine log
+  ("quarantined minutes still in ...") means a move did not finish: run it again.
+- Behaviour change: an unreadable `bars_quarantine` now refuses every entry (`history_read`, health FAIL names QuarantineReadError) until a
+  re-read succeeds. The engine starts, keeps its bars and runs its exits. One broken file of any
+  account does this to every engine on the store: restore it from a backup, never delete it (RUNBOOK). A store without the table is unaffected.
 - COHORT-EXECUTION-READ: `scripts/research/cohort_execution_read.py` is the cohort's one execution read, written from
   `docs/research/note-2026-12-24-g3-cohort-basis.md` before any result was seen. The default mode prints row counts only and
   cannot print a measured value. Run it on a settled snapshot of aux.db plus the account's `exit_fills`.

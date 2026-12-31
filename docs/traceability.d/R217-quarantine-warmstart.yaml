@@ -1,0 +1,5 @@
+id: R217
+requirement: 'Finding ENGINE-QUARANTINE-WARMSTART: after a crash between the two writes of `quarantine.move_rows` the engine''s history reads (warm start, re-read, release reload) hold what the finished move would leave. Only the named copy goes; an honest later copy of the minute stays. No quarantine table names nothing; an unreadable one refuses entries (history_read, QuarantineReadError), keeps the bars for the exits and replaces the minutes that start loaded at the re-read that lifts it'
+status: 'implemented (2026-12-31, branch fix/quarantine-warmstart-1231)'
+code: goldbot/data/quarantine.py (quarantined_copies); goldbot/engine/history.py (_read_minutes, warm_start, _merge_read); goldbot/data/release.py; docs/RUNBOOK.md ("Entries refused history_read or history_short")
+test: tests/test_engine_quarantine_warm_start.py
