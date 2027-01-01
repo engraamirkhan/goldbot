@@ -95,12 +95,22 @@ def test_a_unit_outside_the_installed_directory_is_named_even_when_it_matches(tm
     assert c.status == "warn" and "goldbot-api.service" in c.reason and where in c.reason
 
 
-def test_the_deploy_tools_own_one_off_unit_is_declared(tmp_path, host):
-    d = host / "run/systemd/transient"
-    d.mkdir(parents=True)
-    (d / "goldbot-rule4-1767225600.timer").write_text("[Timer]\n")
+@pytest.mark.parametrize("name, made_by, how", [
+    ("goldbot-rule4-1767225600.timer", "goldbot/ops/linux/goldbot-deploy-all.sh", "--unit=goldbot-rule4-"),
+    ("goldbot-deploy-watch-1767225600.service", "goldbot/ops/linux/goldbot-deploy.sh", '--unit "goldbot-deploy-watch-'),
+    ("goldbot-deploy-manual-1767225600.service", "scripts/release.sh", "--unit goldbot-deploy-manual-")])
+def test_the_deploy_tools_own_one_off_units_are_declared_where_they_make_them(tmp_path, host, name, made_by, how):
+    assert how in (ROOT / made_by).read_text()
+    transient = host / "run/systemd/transient"
+    transient.mkdir(parents=True)
+    (transient / name).write_text("[Service]\n")
     assert _check(tmp_path, host).status == "ok"
-    assert "--unit=goldbot-rule4-" in (LINUX / "goldbot-deploy-all.sh").read_text()
+    for where in ("run/systemd/system", "etc/systemd/system"):                # anywhere else nobody declared it
+        f = host / where / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("[Service]\n")
+        assert name in _check(tmp_path, host).reason
+        f.unlink()
 
 
 # ------------------------------------------------------------------------------------------------ drop-ins
@@ -135,9 +145,44 @@ def test_an_undeclared_drop_in_is_named(tmp_path, host, unit):
     assert c.status == "warn" and f"{unit}.d/override.conf" in c.reason
 
 
+def _instance_dropin() -> str:
+    """What RUNBOOK 0.3c W5 writes on the brain."""
+    runbook = (ROOT / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    [words] = re.findall(r"printf '%s\\n' ('\[Service\]' 'ExecStart=' .*?) \| sudo install .*goldbot-bridge-tunnel@vantage-247", runbook)
+    return "\n".join(re.findall(r"'([^']*)'", words)) + "\n"
+
+
+@pytest.mark.parametrize("account, port", [("vantage-247", 8766), ("vantage-live-obs", 8767)])
+def test_the_tunnels_second_bridge_drop_in_is_declared_for_any_account_and_port(tmp_path, host, account, port):
+    text = _instance_dropin().replace(":8766 mt5@", f":{port} mt5@")
+    assert f":{port} mt5@" in text
+    _dropin(host, f"goldbot-bridge-tunnel@{account}.service", "goldbot-instance.conf", text)
+    c = _check(tmp_path, host)
+    assert c.status == "ok", c.reason
+
+
+@pytest.mark.parametrize("unit, old, new", [
+    ("goldbot-bridge-tunnel@vantage-247.service", "127.0.0.1:8766 mt5@", "0.0.0.0:8766 mt5@"),
+    ("goldbot-bridge-tunnel@vantage-247.service", "[Service]", "[Service]\nUser=root"),
+    ("goldbot-bridge-tunnel@.service", "", ""),                 # for every account at once: nobody's to install
+    ("goldbot-bridge-tunnel.service", "", ""), ("goldbot-engine@vantage-247.service", "", "")])
+def test_only_the_port_of_that_drop_in_may_differ(tmp_path, host, unit, old, new):
+    _dropin(host, unit, "goldbot-instance.conf", _instance_dropin().replace(old, new, 1))
+    c = _check(tmp_path, host)
+    assert c.status == "warn" and f"{unit}.d/goldbot-instance.conf" in c.reason
+
+
+@pytest.mark.parametrize("brain", [True, False])
+def test_the_health_run_compares_the_units_on_the_brain(tmp_path, monkeypatch, brain):
+    monkeypatch.setattr(health, "brain_root", lambda: tmp_path if brain else None)
+    assert health.HealthContext.from_runtime(tmp_path).units_root == (tmp_path if brain else None)
+
+
 def test_the_declared_drop_ins_say_what_their_unit_says():
     """A limit changed in the unit but not in its drop-in would be overridden on the running brain, unseen."""
     for conf in (LINUX / "systemd" / "dropins").glob("*.d/*.conf"):
+        if conf.name == "goldbot-instance.conf":                         # made to replace its unit's command
+            continue
         unit = [x.strip() for x in (LINUX / "systemd" / conf.parent.name.removesuffix(".d")).read_text().splitlines()]
         for line in U.directives(conf.read_text()):
             key, _, val = line.partition("=")

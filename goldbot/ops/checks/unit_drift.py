@@ -14,6 +14,7 @@ missing (its values are in the unit too). Reads files only, needs no root, chang
 installed but not loaded (`systemctl daemon-reload`) or a process older than its unit (RUNBOOK 0.9)."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,7 +38,12 @@ EXPECTED = ("goldbot-supervisor.service", "goldbot-engine@.service", "goldbot-ap
             "goldbot-bridge-tunnel@.service", "goldbot-run-job@.service", "goldbot-dashboard-tunnel.service",
             "goldbot-dukascopy-pull.service", "goldbot-dukascopy-pull.timer", "goldbot-deploy.service",
             "goldbot-deploy.timer")
-TEMPORARY_OK = ("goldbot-rule4-",)           # goldbot-deploy-all's one-off check after a deploy
+TRANSIENT = "run/systemd/transient"
+# the deploy tools' own one-off units, in TRANSIENT only: the check after a deploy, its restart watch, a deploy by hand
+TEMPORARY_OK = ("goldbot-rule4-", "goldbot-deploy-watch-", "goldbot-deploy-manual-")
+# a drop-in made per account; declared once, under the template unit, with <port> for the one part that differs
+PER_ACCOUNT = re.compile(r"goldbot-bridge-tunnel@[a-z0-9-]+\.service\.d/goldbot-instance\.conf")
+PER_ACCOUNT_DECLARED = "goldbot-bridge-tunnel@.service.d/goldbot-instance.conf"
 SUFFIXES = (".service", ".timer", ".socket", ".path", ".target", ".slice", ".mount")
 FOR_ALL = ("service.d", "timer.d")           # drop-ins systemd applies to every unit, goldbot's too
 
@@ -108,13 +114,16 @@ def check_unit_drift(ctx: HealthContext) -> Check | None:
     for name, lines in have.items():
         if lines is None:
             add("can't read", name)
+        elif PER_ACCOUNT.fullmatch(name):
+            if [re.sub(r":\d{4,5} mt5@", ":<port> mt5@", x) for x in lines] != repo.get(PER_ACCOUNT_DECLARED):
+                add("differs", name)
         elif name not in repo:
             add("not in the repo", name)
         elif lines != repo[name]:
             add("differs", name)
     for where in ELSEWHERE:
         for name, lines in _scan(ctx.units_root / where).items():
-            if name.startswith(TEMPORARY_OK):
+            if where == TRANSIENT and name.startswith(TEMPORARY_OK):
                 continue
             if lines is None and name == str(ctx.units_root / where):
                 add("can't read", where)
