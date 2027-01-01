@@ -11,6 +11,13 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   `goldbot.data.calendar_versions.held_before_release` or `held_at`, never `calendar_events`, for anything a model could have known.
 - Behaviour change: a failed versions write leaves the job ok but shows as a health FAIL on the feedback-loop line until the next good run.
 - To do on the brain, once, before the first backup prune: `scripts/recover_calendar_versions.py` (dry run, then `--apply`; RUNBOOK 0.6).
+- The dashboard's public tunnel has a unit in the repo (`goldbot-dashboard-tunnel.service`): unprivileged, sandboxed, starts at boot.
+  Each start gets a new random address; the Telegram service sends it to the owner, and health `dashboard_tunnel` fails while
+  no address works. RUNBOOK 2.7 has the install, the checks and the undo. No account, no fixed name.
+- The API serves no docs pages and no schema. `scripts/export_openapi.py` still writes `web/openapi.json`.
+- Health `unit_drift` names the root-installed units and drop-ins on the brain that differ from the repo
+  (RUNBOOK 0.9 installs the repo's copy, no restart).
+- RUNBOOK 0.10 has the steps to close an unused listener and set the sshd options, with an undo that runs by itself.
 - The phase gate no longer passes on the trades that survived (finding GATE-LOST-RECORD). While the closed-trade
   record lost trades, has an unreadable line, lacks a close the broker ledger saw, or no broker-ledger report ever
   counted the account (also an `aux.db` lost and made again), every paper and live item read from it is not met and

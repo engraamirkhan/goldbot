@@ -502,7 +502,7 @@ unit, then `start` it (a `restart` alone keeps the wait).
 | warn `the installed unit tries every 5 s for ever` | Install the unit, below. |
 | ok `expected, ... recorded as reclaimed` | Nothing. |
 
-**A deploy never installs units.** A new brain gets them from `brain_bootstrap.sh`; a running one by this step, once per
+**A deploy never installs units** (health `unit_drift` shows one that was forgotten, 0.9). A new brain gets them from `brain_bootstrap.sh`; a running one by this step, once per
 change of the two files. Print the command on the operator machine, from the merged commit (it fills in the hashes):
 
 ```bash
@@ -551,8 +551,8 @@ Secrets go only into the secret store: on these VMs `/opt/goldbot/state/.secrets
 written to `/opt/goldbot/config/settings.local.yaml` (mode 0600, on the VM only, never committed); the wizard
 keeps every other line already in that file.
 
-Dashboard: create the Cloudflare tunnel as in section 2.7, then on the brain `sudo cloudflared service install
-<tunnel token>`.
+Dashboard: its public address comes from `goldbot-dashboard-tunnel`, which the bootstrap installs but does not start.
+Start it once the owner account exists (2.10, over the ssh window in 2.7): section 2.7.
 
 Check everything **before** starting the services:
 ```bash
@@ -1372,8 +1372,9 @@ steps in order, on the new brain unless a step says Mac. Steps marked *(not rehe
      as new as its last refresh; the weekly pull rebuilds the rest.
    * `raw/broker_m1`: `goldbot run run-job broker_m1_copy --force-rerun` writes it again from the restored bars. Until
      then `learning:broker_m1_copy` FAILs;
-   * *(not rehearsed)* the dashboard address: the tunnel as in 2.7 / 0.4. Until then, from the Mac:
-     `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then open <http://localhost:8787>;
+   * *(not rehearsed)* the dashboard address: `sudo systemctl enable --now goldbot-dashboard-tunnel` (2.7); the Telegram service
+     sends you the new one. Until then, from the Mac: `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then open
+     <http://localhost:8787>;
    * `config/settings.local.yaml`: the wizard writes only `auth` and `telegram`; add any other key you had set;
    * for each MT5 box: the drift-check ssh key and its `drift.conf` ("Checkout drift", section 6).
 7. Once health is clean, take a first backup, `goldbot run backup`. **Only after it prints a `snapshot` id**, remove the
@@ -1546,6 +1547,67 @@ cat /proc/$(systemctl show -p MainPID --value goldbot-scheduler)/oom_score_adj  
 ```
 
 Undo: remove both `memory.conf` files, then `sudo systemctl daemon-reload`.
+
+These drop-ins are declared for health `unit_drift` (0.9) in `goldbot/ops/linux/systemd/dropins/`: change a limit there, in the
+unit and here together.
+
+### 0.9 Root-installed units (`unit_drift`)
+
+A deploy updates `/opt/goldbot` and installs **no** systemd unit. Health `unit_drift` compares each goldbot unit and drop-in on
+the brain with the running checkout's `goldbot/ops/linux/systemd/` (comments do not count) and warns by name:
+
+| `unit_drift` says | Do |
+| --- | --- |
+| `differs` / `not installed` | Install the repo's copy, below. |
+| `not in the repo` | Made by hand on the brain. Keep it: add the file to the repo (a drop-in under `systemd/dropins/<unit>.d/`) in a PR. Otherwise remove it, then `sudo systemctl daemon-reload`. |
+| `in run/systemd/...` or another directory | A temporary unit: a reboot removes it, and until then it hides an installed unit of the same name. Install a real one, then stop it. |
+| `can't read` | `ls -l` the file: units are `root:root`, mode 644, directories 755. |
+| `can't check` | The checkout has lost its unit files: see `checkout_drift`. |
+
+**Install the repo's copy.** On the operator machine, print one line per unit (edit the `for` list):
+
+```bash
+git fetch -q origin && SHA=$(git rev-parse origin/main); D=goldbot/ops/linux/systemd; for U in goldbot-api.service goldbot-news.service; do echo "sudo curl -fsSLo /root/$U https://raw.githubusercontent.com/engraamirkhan/goldbot/$SHA/$D/$U && echo '$(git show $SHA:$D/$U | shasum -a 256 | cut -d' ' -f1)  /root/$U' | sudo sha256sum -c - && sudo systemd-analyze verify /root/$U && sudo install -m 644 -o root -g root /root/$U /etc/systemd/system/$U && sudo systemctl daemon-reload"; done
+```
+
+On the brain, keep the present units first (`sudo cp -a /etc/systemd/system /root/units-$(date +%F)`), then run the printed
+lines. Nothing restarts. Resource limits bind at the reload, everything else (sandbox, environment, command) at the unit's next
+start; the next deploy restarts the goldbot services. **Never restart one by hand within 90 s of a deploy** (it rolls back).
+Undo: copy the unit back from that directory, then `sudo systemctl daemon-reload`.
+
+`unit_drift` reads files. It does not see a process that is older than its unit; `systemctl show <unit> -p NeedDaemonReload -p
+ActiveEnterTimestamp` does. No Telegram alert is sent (the daily digest lists it).
+
+### 0.10 Closing what a host does not use
+
+Two steps, independent, each with its undo. Neither touches trading, the dashboard or the backups.
+
+**A. The unused listener.** `rpcbind` (port 111) is for NFS, which goldbot does not use. Where avahi is installed, do the
+same with `avahi-daemon.socket avahi-daemon.service`.
+
+1. `findmnt -t nfs,nfs4; grep nfs /etc/fstab`: both must print nothing.
+2. `sudo systemctl disable --now rpcbind.socket rpcbind.service && sudo systemctl mask rpcbind.socket rpcbind.service`
+3. `ss -Hltnu 'sport = :111'` prints nothing, and `goldbot run health` is as before.
+
+Undo: `sudo systemctl unmask rpcbind.socket rpcbind.service && sudo systemctl enable --now rpcbind.socket rpcbind.service`.
+
+**B. sshd options.** No root login, no X11, and forwarding only in the direction the dashboard window of 2.7 uses. A mistake here
+locks everyone out of the only host, so the change undoes itself after 10 minutes unless you keep it. Do it in working hours,
+with a **first session left open** until the end.
+
+1. In the first session, keep the present settings to compare: `sudo sshd -T | sort > ~/sshd-before.txt`
+2. Arm the undo: `sudo systemd-run --unit=sshd-undo --on-active=10min /bin/sh -c 'rm -f /etc/ssh/sshd_config.d/10-goldbot.conf && systemctl reload ssh'`
+   and see it waiting: `systemctl list-timers sshd-undo.timer`. Without that line, stop here.
+3. Write, test, apply (a bad file is removed, not loaded):
+   `printf '%s\n' 'PermitRootLogin no' 'X11Forwarding no' 'AllowTcpForwarding local' | sudo tee /etc/ssh/sshd_config.d/10-goldbot.conf && if sudo sshd -t; then sudo systemctl reload ssh; else sudo rm -f /etc/ssh/sshd_config.d/10-goldbot.conf; fi`
+4. `sudo sshd -T | sort | diff ~/sshd-before.txt -`: exactly those three options differ. The file is read before the main one and
+   the first value wins; if an option did not change, let the undo run.
+5. From the Mac, a **new** connection: `ssh -F ~/.ssh/goldbot.conf -o BatchMode=yes -o ControlPath=none goldbot-brain 'sudo -n true && echo ok'`
+   prints `ok`, and the ssh window of 2.7 still opens the dashboard.
+6. Only then keep it: `sudo systemctl stop sshd-undo.timer && rm -f ~/sshd-before.txt`.
+
+Undo later: the command inside step 2, with `sudo sh -c`. If nobody can get in and the 10 minutes have passed: the provider's
+serial console (Instance, Console connection).
 
 ## 1. What runs where
 
@@ -1772,6 +1834,44 @@ mid-page and the desktop rail stops at 900 px there (not a bug in a real browser
 adds 360 px; `PYTHON`, `UI_SHOTS_PORT` (default 8795) and `PW_CHROMIUM_PATH` as for the e2e tests.
 
 ### 2.7 Cloudflare tunnel (dashboard from your phone, no VPN)
+
+**On the brain**: `goldbot-dashboard-tunnel.service`, a free Cloudflare "quick tunnel". No account, no token, no cost. It runs as a
+throwaway user that cannot read goldbot's files, starts at boot and never gives up.
+
+- **The address is random and changes at every start of the unit, every reboot included.** A goldbot deploy does not restart it.
+  The Telegram service reads the address from the tunnel each minute and sends you a new one, once. You sign in again there.
+- The address is private: it is not in the repo, in health or in goldbot's log. The dashboard's own login (email, password or
+  code, authenticator) is what protects it. The API's documentation pages and schema are not served.
+- No uptime promise and no fixed name: both need a Cloudflare account and a domain (a *named* tunnel).
+
+| `dashboard_tunnel` says | Do |
+| --- | --- |
+| fail `the tunnel is not connected` | `journalctl -u goldbot-dashboard-tunnel -n 30` (it prints the address: **never paste this output** anywhere). No network: it comes back by itself. `failed to request quick Tunnel` or `429`: the provider refuses for now; it tries again, at most every 5 minutes, leave it. Connected earlier and now `Unauthorized` or `tunnel not found` over and over: `sudo systemctl restart goldbot-dashboard-tunnel` (new address). Meanwhile: the ssh window below. |
+| warn `has not been sent yet` for more than 2 minutes | The Telegram service: `journalctl -u goldbot-telegram -n 50 \| grep 'address pass'`, `heartbeat:telegram`. |
+| no line, but you expect one | The unit is not enabled: `sudo systemctl enable --now goldbot-dashboard-tunnel`. |
+
+Without a tunnel, from the Mac: `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then <http://localhost:8787>.
+
+**Starting it, also beside a tunnel somebody started by hand (`<old unit>`).** Two tunnels can run side by side, so the
+dashboard stays reachable.
+
+1. Install the unit: 0.9, with `goldbot-dashboard-tunnel.service` in the list. Nothing starts.
+2. `sudo systemctl enable --now goldbot-dashboard-tunnel`. Telegram sends the address within about a minute.
+3. On the brain, check the running process itself. The first line shows `Uid` as one number of 61184 or more four times,
+   `CapEff` all zeros and `NoNewPrivs` 1. The second (inside its view of the disk, as its user) and the third (inside its
+   network filter; `200` first, as proof that the test itself works) both end in `blocked`:
+   `P=$(systemctl show -p MainPID --value goldbot-dashboard-tunnel); grep -E '^(Uid|CapEff|NoNewPrivs)' /proc/$P/status`
+   `U=$(stat -c %u /proc/$P); sudo nsenter -t $P -m -S $U -G $U /bin/sh -c 'ls / >/dev/null && { ls /opt/goldbot >/dev/null 2>&1 && echo OPEN || echo blocked; }'`
+   `sudo /bin/sh -c 'echo $$ > /sys/fs/cgroup/system.slice/goldbot-dashboard-tunnel.service/cgroup.procs && curl -s -m 5 -o /dev/null -w "%{http_code}\n" http://127.0.0.1:20251/ready && { curl -s -m 5 -o /dev/null http://169.254.169.254/ && echo OPEN || echo blocked; }'`
+4. From outside, on the Mac. It must print `200`, then `closed`, and shows no address:
+   `A=$(ssh -F ~/.ssh/goldbot.conf -o BatchMode=yes goldbot-brain curl -s http://127.0.0.1:20251/quicktunnel | sed -E 's/.*"hostname":"([^"]+)".*/\1/'); curl -s -o /dev/null -w '%{http_code}\n' "https://$A/api/auth/state"; curl -s "https://$A/openapi.json" | grep -q '"paths"' && echo OPEN || echo closed`
+5. `goldbot run health | grep dashboard_tunnel` is OK: the owner has the address. Only then, if there is one:
+   `sudo systemctl stop <old unit>`. Its address is dead for good.
+
+Undo before step 5: `sudo systemctl disable --now goldbot-dashboard-tunnel`; the old address was not touched. After it no command
+brings the old address back: fix the unit, or use the ssh window.
+
+**On a Windows VPS** (named tunnel):
 
 1. In the Cloudflare Zero Trust dashboard create a tunnel and a public hostname for it; route the hostname to
    `http://localhost:8787`.
