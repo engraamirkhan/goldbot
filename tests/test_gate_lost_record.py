@@ -14,6 +14,7 @@ from goldbot.db import Database
 from goldbot.ops import accounts as acc_mod
 from goldbot.ops import gates_phase
 from goldbot.ops.checks.risk import check_phase_gates, check_stop_rule
+from goldbot.ops.closed_evidence import evidence_gaps
 from goldbot.ops.gates_phase import closed_trade_files, evaluate_gates
 from goldbot.ops.ledger import TradeDiff
 from tests import test_closed_trades_absent as absent
@@ -48,7 +49,14 @@ def _unreadable_aux(state: Path) -> None:
     (state / "aux.db").write_bytes(b"not a database" * 100)
 
 
-GAPS = [_lost, _unreadable_line, _broker_close_in_no_record, _no_aux, _unreadable_aux]
+def _recreated_aux(state: Path) -> None:
+    """The file was lost and the next service start made it again: every table, no row."""
+    _no_aux(state)
+    with Database.open(state, "aux").write():
+        pass
+
+
+GAPS = [_lost, _unreadable_line, _broker_close_in_no_record, _no_aux, _unreadable_aux, _recreated_aux]
 
 
 @pytest.mark.parametrize("gap", GAPS)
@@ -92,6 +100,7 @@ def _no_record(state: Path) -> None:
 def test_a_stop_rule_breach_stays_a_fail_when_the_losing_trade_vanishes(tmp_path, gap):
     """A breach by one trade; then its evidence goes (the record rewritten without it, or removed) in each way."""
     state, _ = pg.full_state(tmp_path)
+    _no_aux(state)                                    # only the count below, of the two trades written here
     good = [pg.trade(0.001, days_ago=5.0, account=ACC)]
     pg.write_trades(state, [*good, pg.trade(-0.2, days_ago=4.0, account=ACC)])
     absent._reconciled(state, 2, account=ACC)
@@ -100,6 +109,14 @@ def test_a_stop_rule_breach_stays_a_fail_when_the_losing_trade_vanishes(tmp_path
     gap(state)
     c = check_stop_rule(pg.ctx(state))
     assert c.status == "fail" and "cannot be judged" in c.reason
+
+
+def test_one_account_the_broker_ledger_never_counted_is_a_gap_though_the_others_were(tmp_path):
+    state, _ = pg.full_state(tmp_path)
+    trades, err = gates_phase.load_closed_trades(state)
+    assert evidence_gaps(state, trades, err) == []
+    gaps = evidence_gaps(state, [*trades, pg.trade(0.001, account="icm-probe")], err)
+    assert len(gaps) == 1 and "icm-probe" in gaps[0] and "no broker-ledger report" in gaps[0]
 
 
 def test_a_fresh_install_has_no_gap_and_its_stop_rule_is_ok(tmp_path):
@@ -181,9 +198,3 @@ def test_the_gates_command_and_the_recording_read_one_evaluation(tmp_path, monke
     gates_phase.main(["--no-write"], state_dir=tmp_path, settings=pg.SETTINGS, now=pg.NOW)
     monkeypatch.setattr(acc_mod, "PHASE_FILE", tmp_path / "phase_state.json")
     assert acc_mod.gate_unmet(PAPER) and len(seen) == 2
-
-
-def test_the_fixture_install_has_an_aux_database_with_its_ledger_tables(tmp_path):
-    state, _ = pg.full_state(tmp_path)
-    with Database.open(state, "aux").read() as conn:
-        assert conn.execute("SELECT count(*) FROM ledger_reports").fetchone() == (0,)

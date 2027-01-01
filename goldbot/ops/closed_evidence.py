@@ -113,24 +113,35 @@ def record_gap(state_dir: str | Path, trades: Iterable[ClosedTrade], account_id:
                                              "missing from the record cannot be told")
 
 
-def _every_account(state_dir: str | Path, trades: Iterable[ClosedTrade]) -> list[str] | None:
-    """What is missing of each account a broker-ledger report names: a lost record, a broker close that no record holds,
-    ledger reports that cannot be read. Never an account that only explored or probed (its closes are in another ledger
-    by design). None when there is no aux.db, or none of its tables yet, to ask."""
-    aux, rows = db_path(state_dir, "aux"), list(trades)
+def _reported(aux: Path) -> list[str] | None:
+    """The accounts that have a broker-ledger report; None when there is no aux.db, or none of its tables yet."""
     if not aux.exists():
         return None
+    conn = _connect(aux, READ_TIMEOUT_S)
     try:
-        conn = _connect(aux, READ_TIMEOUT_S)
-        try:
-            if not _has_ledgers(conn):
-                return None
-            ids = [str(a) for (a,) in conn.execute("SELECT DISTINCT account_id FROM ledger_reports ORDER BY 1")]
-        finally:
-            conn.close()
+        if not _has_ledgers(conn):
+            return None
+        return [str(a) for (a,) in conn.execute("SELECT DISTINCT account_id FROM ledger_reports ORDER BY 1")]
+    finally:
+        conn.close()
+
+
+def _every_account(state_dir: str | Path, trades: Iterable[ClosedTrade], *, uncounted: bool = False) -> list[str] | None:
+    """What is missing of each account a broker-ledger report names: a lost record, a broker close that no record holds,
+    ledger reports that cannot be read. Never an account that only explored or probed (its closes are in another ledger
+    by design). `uncounted`: also each account with trades that no report names. None when there is no aux.db, or none
+    of its tables yet, to ask."""
+    rows = list(trades)
+    try:
+        ids = _reported(db_path(state_dir, "aux"))
     except sqlite3.Error as exc:
         return [f"aux.db unreadable ({type(exc).__name__}): whether closed trades are missing cannot be told"]
-    return [g.detail for a in ids if (g := record_gap(state_dir, rows, a)) is not None
+    if ids is None:
+        return None
+    never = sorted({t.account_id for t in rows} - set(ids)) if uncounted else []
+    return [f"{account_name(a)}: trades in the record but no broker-ledger report ever counted them: whether others are "
+            "missing cannot be told (the nightly broker_ledger job writes one)" for a in never] + [
+            g.detail for a in ids if (g := record_gap(state_dir, rows, a)) is not None
             and (g.state in ("lost", "unknown") or g.broker)]
 
 
@@ -148,10 +159,12 @@ def record_errors(state_dir: str | Path, trades: Iterable[ClosedTrade], err: str
 def evidence_gaps(state_dir: str | Path, trades: Iterable[ClosedTrade], err: str | None) -> list[str]:
     """Why the closed-trade record cannot carry a decision that needs all of it (the phase gates and the stop rule;
     finding GATE-LOST-RECORD): `record_errors`, and the state the reports leave silent, no aux.db (or none of its
-    tables) to ask on an install that has traded or recorded a gate. Empty: nothing is known to be missing, which
-    includes a fresh install. Only ever a reason to refuse: nothing reads this list as evidence."""
+    tables) to ask on an install that has traded or recorded a gate, and an account with trades that no broker-ledger
+    report ever counted (an aux.db that was lost and made again reads like that; so does an account's first trade until
+    the next nightly broker_ledger run). Empty: nothing is known to be missing, which includes a fresh install. Only
+    ever a reason to refuse: nothing reads this list as evidence."""
     rows = list(trades)
-    gaps = _every_account(state_dir, rows)
+    gaps = _every_account(state_dir, rows, uncounted=True)
     if gaps is None:
         used = rows or err or (Path(state_dir) / "phase_state.json").exists()
         gaps = ["no broker-ledger record in aux.db: whether closed trades are missing cannot be told"] if used else []

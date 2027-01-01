@@ -5,12 +5,13 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
-- The phase gate no longer passes on the trades that survived (finding GATE-LOST-RECORD). While the closed-trade record
-  lost trades, has an unreadable line, lacks a close the broker ledger saw, or `aux.db` cannot be asked, every paper and
-  live item read from it is not met and `stop_rule` FAILs "cannot be judged" (it was a WARN, or ok without `aux.db`). A
-  fresh install and accounts that only explored are unchanged. `record-gate` now refuses a gate that `gates` shows not met,
-  and `unlock-live` evaluates the paper gate again. Exits, engines and the RiskGate are untouched. Note: `gates` passes
-  no reference daily volume to `as_if_real_money`, so the paper gate cannot be met, or recorded, until that is wired.
+- The phase gate no longer passes on the trades that survived (finding GATE-LOST-RECORD). While the closed-trade
+  record lost trades, has an unreadable line, lacks a close the broker ledger saw, or no broker-ledger report ever
+  counted the account (also an `aux.db` lost and made again), every paper and live item read from it is not met and
+  `stop_rule` FAILs "cannot be judged" (it was a WARN, or ok without `aux.db`). A fresh install and accounts that only
+  explored are unchanged. `record-gate` now refuses a gate that `gates` shows not met, and `unlock-live` evaluates the
+  paper gate again. Exits, engines and the RiskGate are untouched. Note: `gates` passes no reference daily volume to
+  `as_if_real_money`, so the paper gate cannot be met, or recorded, until that is wired.
 - A scheduled job that runs OK but produces nothing no longer reads OK (finding JOB-PRODUCES-NOTHING). Each run leaves a
   mark beside its result (`JobState.output`): produced, idle with the reason, or nothing. Health WARNs on `job:<name>` after
   the job's stated days without output (3 daily, 5 weekday, 14 weekly; `goldbot/ops/job_output.py` RULES). Idle is a

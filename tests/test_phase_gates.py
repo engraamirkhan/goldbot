@@ -15,6 +15,7 @@ from goldbot.ops import accounts, gates_phase, health
 from goldbot.ops.cost_imputation import CostImputer
 from goldbot.ops.gates_phase import ClosedTrade, GateReport, evaluate_gates
 from goldbot.ops.health import AccountRef, HealthContext
+from goldbot.ops.ledger import REPORTS, LedgerReport
 from goldbot.research.benchmarks import BuyHoldRead
 
 NOW = pd.Timestamp("2026-10-07 14:00", tz="UTC")
@@ -106,6 +107,15 @@ def write_costs(state: Path, *, slip_mean: float = 0.13, prior: float = 0.10, n_
         "slippage": {"london:market": {"mean": slip_mean, "n": 40, "from_prior": False}}, "slippage_prior_usd": prior}))
 
 
+def ledger_counts(state: Path, trades: list[ClosedTrade]) -> None:
+    """A broker-ledger report per account of `trades` that counted all of them: without one nothing can be told lost."""
+    with Database.open(state, "aux").write() as conn:
+        for a in sorted({t.account_id for t in trades}):
+            REPORTS.upsert(conn, LedgerReport(account_id=a, ts_utc=NOW, window_from=NOW, currency="GBP",
+                                              positions_checked=0, matched=0, pending=0, status="ok",
+                                              records=sum(t.account_id == a and t.position_id is not None for t in trades)))
+
+
 def full_state(tmp_path: Path) -> tuple[Path, Path]:
     """Evidence on which every gate is met (paper 0.001 vs backtest 0.002, live 0.0006 vs paper 0.001: both exactly at
     the allowed shortfall plus a hair), and no stop-rule condition."""
@@ -123,8 +133,7 @@ def full_state(tmp_path: Path) -> tuple[Path, Path]:
     live = (trades_over(150, 0.000601, 390, 10, mode="live", broker="icmarkets")
             + trades_over(150, 0.000601, 389, 11, mode="live", broker="vantage"))
     write_trades(state, paper + live)
-    with Database.open(state, "aux").write():     # what every running install has: without it nothing can be told lost
-        pass
+    ledger_counts(state, paper + live)
     return state, trials
 
 
