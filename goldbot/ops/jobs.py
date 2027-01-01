@@ -1657,7 +1657,9 @@ def current_plan(ctx: JobContext, slot: pd.Timestamp) -> ResearchPlan | None:
 
 # ---------------------------------------------------------------------------------------------- calendar
 def calendar_archive(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Archive this week's Forex Factory calendar; engines read tier-1 events from it for the news blackout."""
+    """Archive this week's Forex Factory calendar; engines read tier-1 events from it for the news blackout. What a
+    re-fetch replaces there is kept in `calendar_event_versions`, written after the current rows: its failure is
+    reported (the log and, as the result's `error`, health's feedback loop), never raised."""
     from goldbot.data.econ_calendar import parse_ff_week
     if ctx.fetch_calendar is None:
         return {"skipped": "no calendar fetcher configured"}
@@ -1665,8 +1667,16 @@ def calendar_archive(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     if df.empty:
         raise RuntimeError("calendar feed returned no events: the feed format may have changed")
     n = ctx.store.append("calendar_events", df, source="forexfactory")
+    kept: dict[str, Any]
+    try:
+        from goldbot.data import calendar_versions
+        now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+        kept = {"versions": calendar_versions.record(ctx.store, df.assign(available_utc=max(now, slot)))}
+    except Exception as exc:        # noqa: BLE001 - the blackout's rows are stored; the nightly backup holds this copy
+        kept = {"error": f"calendar versions not recorded: {type(exc).__name__}: {exc}"}
+        log.warning("calendar_archive: %s", kept["error"])
     tier1 = df[(df["tier"] == 1) & (df["ts_utc"] >= slot)].sort_values("ts_utc")
-    return {"events": n, "by_tier": {str(k): int(v) for k, v in df["tier"].value_counts().items()},
+    return {**kept, "events": n, "by_tier": {str(k): int(v) for k, v in df["tier"].value_counts().items()},
             "next_tier1": [f"{t:%a %H:%M} {x}" for t, x in zip(tier1["ts_utc"], tier1["title"])][:8]}
 
 

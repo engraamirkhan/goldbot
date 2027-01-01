@@ -31,6 +31,16 @@ case "${1:-}" in
   *) echo "usage: $0 [--dry-run]" >&2; exit 64 ;;
 esac
 
+# The nightly backups are the only copy of the calendar versions from before 2027: no prune until their recovery is
+# recorded (finding CALENDAR-LAST-COPY-WINS closed with `done_on`; RUNBOOK 0.6). A missing file or row refuses too.
+FINDINGS=${GOLDBOT_FINDINGS_FILE:-$(dirname "${BASH_SOURCE[0]}")/../config/findings.yaml}
+if [[ ${#DRY_RUN[@]} -eq 0 ]] && ! awk '/^  - id: /{on=($3=="CALENDAR-LAST-COPY-WINS")}
+    on && /^    check:.*done_on: *[0-9]/{ok=1} END{exit !ok}' "$FINDINGS"; then
+  echo "refusing to prune: the calendar versions are not recorded as recovered (CALENDAR-LAST-COPY-WINS in" \
+    "config/findings.yaml has no done_on). Run scripts/recover_calendar_versions.py on the brain first (RUNBOOK 0.6)" >&2
+  exit 3
+fi
+
 RESTIC=${RESTIC:-restic}
 command -v "$RESTIC" >/dev/null 2>&1 || { echo "restic is not installed (brew install restic)" >&2; exit 1; }
 
