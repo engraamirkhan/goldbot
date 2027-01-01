@@ -419,7 +419,9 @@ def create_app(state_dir: str | Path = "state", web_dist: str | Path = "web/dist
             background.add_task(send_email_code, issue.code, issue.challenge, ip, stale)
         return EmailCodeChallenge(challenge=issue.challenge, expires_in_s=EMAIL_CODE_TTL_S,
                                   resend_after_s=issue.resend_after_s)
-    app = FastAPI(title="goldbot api", version="0.2")
+    # no docs pages and no schema over HTTP; scripts/export_openapi.py writes the web client's schema from app.openapi(),
+    # which needs no route
+    app = FastAPI(title="goldbot api", version="0.2", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.st = st
     hint = env_setup_code_hint(st.auth)
     if hint:

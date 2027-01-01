@@ -670,6 +670,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
     from goldbot.ops import accounts
     from goldbot.research.model_registry import ModelRegistry
     from goldbot.research.population import Population
+    from goldbot.risk.supervisor import REAL_MONEY_MISMATCH, WIND_DOWN_DISABLED
     from goldbot.telegram.approvals import ApprovalCenter
     from goldbot.telegram.bus import ApprovalBus
     configured = accounts.load_accounts()
@@ -733,6 +734,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
     if why:
         start_refused(acc, f"refusing to trade {account_id}: {why}")
     wind_down = not acc.enabled and disabled_wind_down(acc, broker)   # refuses when nothing of its own is open
+    wind_down_reason = WIND_DOWN_DISABLED if wind_down else None
     # multi-instrument demo (lane L3): the account's other instruments, one SymbolBook each (engine/books.py)
     # BACKLOG 117: the last good arm rows (aux.db) keep a bad row's arm configured (entries refused, exits run)
     explore_cfg = exploration.config_for(acc, state_dir="state")
@@ -743,12 +745,13 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
     limits = policy.defaults
     # ADR 0106 (review H1, both ways): a live account or a terminal that is not demo never trades without the owner's
     # real-money limits. A start that finds them off forces them on and winds down: every entry refused
-    # (`account_disabled`), exits keep running; the journal and the decision log say why
+    # (`account_disabled`), exits keep running; the journal and the state file (`wind_down`) say why
     if why := real_money_start_problem(acc, info, limits, paper=paper):
         log.error("%s: %s; starting wound down (entries refused, exits run) with the real-money limits forced on",
                   account_id, why)
         policy.defaults = limits = limits.model_copy(update={"real_money": True, "adv_reference": {}})
         wind_down = True
+        wind_down_reason = f"{REAL_MONEY_MISMATCH}: {why}"     # health FAILs on it by name
     # proposals go to the approval bus in state/; the dashboard and the Telegram service decide through it
     center = ApprovalCenter(set(settings.telegram.allowed_user_ids), bus=ApprovalBus("state"))
     registry_file = Path(settings.research.models_dir) / "registry.json"
@@ -794,7 +797,8 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                               long_history_dir=settings.engine.history_root(settings.data_root),
                               history_min_bars=warm_start_min_bars(settings, acc),   # backlog 155: fail closed
                               magic_base=acc.magic_base, server_tz=acc.server_tz, state_dir="state", data_root=settings.data_root,
-                              shadow_host=shadow_host, probe_only=acc.probe_only, wind_down=wind_down, halt_checks=True,
+                              shadow_host=shadow_host, probe_only=acc.probe_only, wind_down=wind_down,
+                              wind_down_reason=wind_down_reason, halt_checks=True,
                               # ADR 0062: a 24/7 symbol's own calendar and weekend window (off on every other account)
                               always_open=acc.sessions == "always_open", pauses=acc.pauses,
                               weekend_window=acc.weekend_window if acc.weekend_only else None,

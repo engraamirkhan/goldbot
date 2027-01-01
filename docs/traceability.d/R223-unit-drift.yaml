@@ -1,0 +1,5 @@
+id: R223
+requirement: A systemd unit or drop-in root installed on the brain that differs from the repo's copy, is missing, or is not in the repo is named by a health line; what cannot be read is never OK; intended drop-ins are declared in the repo
+status: implemented (2027-01-01, branch fix/tunnel-0101); reads files, so a unit installed but not reloaded is not seen
+code: goldbot/ops/checks/unit_drift.py; goldbot/ops/linux/systemd/dropins/; docs/RUNBOOK.md (0.9)
+test: tests/test_unit_drift.py

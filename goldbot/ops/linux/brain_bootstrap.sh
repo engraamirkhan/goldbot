@@ -133,6 +133,8 @@ chmod 755 /usr/local/bin/goldbot
 # bridge-tunnel@ (one per further account box) is installed, never enabled here: RUNBOOK 0.3b "Adding an account box";
 # run-job@ (a oneshot, one scheduled job now) is started by hand only: RUNBOOK "Re-running a scheduled job"
 for u in supervisor engine@ api scheduler telegram news bridge-tunnel bridge-tunnel@ run-job@; do install -m 644 "$OPS/systemd/goldbot-$u.service" /etc/systemd/system/; done
+# The dashboard's public tunnel: installed here, started only once the owner account exists (RUNBOOK 2.7)
+install -m 644 "$OPS/systemd/goldbot-dashboard-tunnel.service" /etc/systemd/system/
 # The weekly Dukascopy pull (ADR 0118); a rebuilt brain had none (drill 2026-12-27)
 install -m 644 "$OPS/systemd/goldbot-dukascopy-pull.service" "$OPS/systemd/goldbot-dukascopy-pull.timer" /etc/systemd/system/
 systemctl daemon-reload
@@ -186,7 +188,7 @@ systemctl daemon-reload
 # but never started, so no Telegram-approved deploy was ever applied). Safe here: it only applies an approval.
 systemctl enable --now goldbot-deploy.timer
 
-# Cloudflare Tunnel client for the dashboard (the tunnel token is entered by the owner, see the runbook). Pinned
+# Cloudflare Tunnel client for the dashboard (goldbot-dashboard-tunnel.service, RUNBOOK 2.7). Pinned
 # version and SHA-256 (GitHub release asset digests); downloaded into the root-only directory and checked before dpkg.
 CLOUDFLARED_VERSION=2026.10.0
 if ! command -v cloudflared >/dev/null; then

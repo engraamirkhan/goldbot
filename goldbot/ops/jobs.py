@@ -314,6 +314,11 @@ class JobContext(Record):
 
 
 # ---------------------------------------------------------------------------------------------- nightly costs
+def _last_day(df: pd.DataFrame, slot: pd.Timestamp) -> int:
+    """Rows of the day before `slot`: the newest day's, which a count over a long window hides when it is lost."""
+    return 0 if df.empty else int(((df["ts_utc"] > slot - pd.Timedelta(days=1)) & (df["ts_utc"] <= slot)).sum())
+
+
 def nightly_costs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     r = ctx.settings.research
     out: dict[str, Any] = {}
@@ -355,7 +360,7 @@ def nightly_costs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             log.warning("cost probes for %s unreadable (%s): slippage keeps the prior", acc.account_id, type(exc).__name__)
             table = table.model_copy(update={"notes": [*table.notes, "scheduled-probe fills unreadable: slippage keeps the prior"]})
         table.save(ctx.state_dir / f"costs_{acc.account_id}.json")
-        row: dict[str, Any] = {"ticks": len(ticks), "fills": len(fills), "probe_fills": n_probe,
+        row: dict[str, Any] = {"ticks": len(ticks), "ticks_last_day": _last_day(ticks, slot), "fills": len(fills), "probe_fills": n_probe,
                                "round_trip_usd": {s: table.round_trip_usd_per_oz(s) for s in ("asia", "london", "newyork")},
                                "swap_measured": swap is not None, "commission_measured": measured,
                                "spread_profile_days": profile.days if profile is not None else 0}
@@ -1056,8 +1061,13 @@ def saturday_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     watchers are separate jobs and keep running."""
     out: dict[str, Any] = {}
     if ctx.sync_bars is not None:
-        try:
+        from goldbot.data.release import newest_bar_utc
+        try:     # the counts are rows loaded again every week: only a newer last bar is output (ops/job_output.py)
+            before = newest_bar_utc(ctx.store.root)
+            out["newest_bar_before_utc"] = before.isoformat() if before is not None else None
             out["bars_synced"] = ctx.sync_bars(ctx.store)
+            after = newest_bar_utc(ctx.store.root)
+            out["newest_bar_utc"] = after.isoformat() if after is not None else None
         except Exception as exc:   # network trouble must not stop the retrain on what we already have
             log.warning("bar sync failed, retraining on the store as is: %s", exc)
             out["bars_synced"] = f"failed: {exc}"
@@ -1657,7 +1667,9 @@ def current_plan(ctx: JobContext, slot: pd.Timestamp) -> ResearchPlan | None:
 
 # ---------------------------------------------------------------------------------------------- calendar
 def calendar_archive(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Archive this week's Forex Factory calendar; engines read tier-1 events from it for the news blackout."""
+    """Archive this week's Forex Factory calendar; engines read tier-1 events from it for the news blackout. What a
+    re-fetch replaces there is kept in `calendar_event_versions`, written after the current rows: its failure is
+    reported (the log and, as the result's `error`, health's feedback loop), never raised."""
     from goldbot.data.econ_calendar import parse_ff_week
     if ctx.fetch_calendar is None:
         return {"skipped": "no calendar fetcher configured"}
@@ -1665,8 +1677,18 @@ def calendar_archive(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     if df.empty:
         raise RuntimeError("calendar feed returned no events: the feed format may have changed")
     n = ctx.store.append("calendar_events", df, source="forexfactory")
+    kept: dict[str, Any]
+    try:
+        from goldbot.data import calendar_versions
+        now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+        kept = {"versions": calendar_versions.record(ctx.store, df.assign(available_utc=max(now, slot)))}
+    except Exception as exc:        # noqa: BLE001 - the blackout's rows are stored; the nightly backup holds this copy
+        kept = {"error": f"calendar versions not recorded: {type(exc).__name__}: {exc}"}
+        log.warning("calendar_archive: %s", kept["error"])
     tier1 = df[(df["tier"] == 1) & (df["ts_utc"] >= slot)].sort_values("ts_utc")
-    return {"events": n, "by_tier": {str(k): int(v) for k, v in df["tier"].value_counts().items()},
+    current = int((df["ts_utc"] >= slot - pd.Timedelta(days=1)).sum())     # 0: the feed still serves an old week
+    return {**kept, "events": n, "events_current": current,
+            "by_tier": {str(k): int(v) for k, v in df["tier"].value_counts().items()},
             "next_tier1": [f"{t:%a %H:%M} {x}" for t, x in zip(tier1["ts_utc"], tier1["title"])][:8]}
 
 
@@ -1821,7 +1843,8 @@ def broker_m1_copy(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     start = max(BC.CAPTURE_FROM, pd.Period(months[0], freq="M").to_timestamp().tz_localize("UTC"))
     bars = BC.read_capture(ctx.store, BC.REFERENCE_ACCOUNT, start=start)
     out = BC.copy_months(bars, slot, months=months, raw_dir=BC.RAW_DIR)
-    out["capture"] = BC.judge_capture(bars, slot)[1]
+    status, out["capture"] = BC.judge_capture(bars, slot)
+    out["capture_ok"] = status == "ok"               # the job's output (goldbot/ops/job_output.py)
     return out
 
 

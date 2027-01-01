@@ -253,10 +253,12 @@ def check_phase(ctx: HealthContext) -> Check:
 def check_stop_rule(ctx: HealthContext) -> Check:
     """P6, the design's stop rule (goldbot/ops/gates_phase.py): FAIL when, after 18 months of paper plus live, more than
     500 pooled trades still have a lower 90% bound on expectancy below zero, or when any single trade lost more than the
-    weekly cap. The FAIL is the whole action: the alert loop tells the owner once, and the health CLI exits 1. It does
+    weekly cap. FAIL too while the closed-trade record is incomplete or cannot be shown not to be (finding
+    GATE-LOST-RECORD): the trade that breached the rule may be the one that is gone, so a breach never eases to a
+    warning by losing its evidence. The FAIL is the whole action: the alert loop tells the owner once, and the health CLI exits 1. It does
     not halt, close or resize anything (the RiskGate's own caps are unchanged); stopping is the owner's /halt."""
     from goldbot.ops import gates_phase as gp
-    from goldbot.ops.closed_evidence import record_errors
+    from goldbot.ops.closed_evidence import evidence_gaps
     if ctx.settings is None:
         return _skipped("stop_rule", "settings do not load")
     trades, err = gp.load_closed_trades(ctx.state_dir)
@@ -268,9 +270,12 @@ def check_stop_rule(ctx: HealthContext) -> Check:
         return Check(name="stop_rule", status="fail",
                      reason=("STOP RULE BREACHED: the design says the project stops; send /halt to stop entries. Nothing "
                              "was halted automatically (RiskGate caps still apply). " + "; ".join(s.reasons))[:600])
-    problems = "; ".join([*record_errors(ctx.state_dir, trades, err), *([perr] if perr else [])])
-    if problems:
-        return Check(name="stop_rule", status="warn", reason=f"record incomplete ({problems}); {s.detail}"[:400])
+    if gaps := evidence_gaps(ctx.state_dir, trades, err):
+        return Check(name="stop_rule", status="fail",
+                     reason=f"cannot be judged, closed-trade record incomplete ({'; '.join(gaps)}); on the trades left: "
+                            f"{s.detail}"[:600])
+    if perr:
+        return Check(name="stop_rule", status="warn", reason=f"record incomplete ({perr}); {s.detail}"[:400])
     return Check(name="stop_rule", status="ok", reason=s.detail)
 
 

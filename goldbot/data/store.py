@@ -79,7 +79,7 @@ else:
 
 TABLES = {
     "ticks", "bars_1m", "bars_15m", "bars_30m", "bars_1h", "bars_4h", "bars_1d", "bars_1w",
-    "macro", "calendar_events", "news", "tv_signals", "tv_indicators", "tv_ideas", "features", "labels",
+    "macro", "calendar_events", "calendar_event_versions", "news", "tv_signals", "tv_indicators", "tv_ideas", "features", "labels",
     "trades", "decisions", "dq_events", "cost_tables", "fills",
     "exit_fills",                              # every exit leg against the price it was asked at (finance GAP-04)
     "bars_quarantine",                         # 1m rows with an error-severity dq_flag, kept out of the bar tables
@@ -108,6 +108,7 @@ KEY_COLUMNS = {
     "observe_ticks": ["ts_utc", "bid", "ask"],    # ADR 0063: a quote sampled twice (no change between samples) is one row
     "exit_fills": ["ts_utc", "position_id", "kind"],
     "calendar_events": ["event_id"],          # a re-fetched event replaces the earlier copy (forecast revisions)
+    "calendar_event_versions": ["event_id", "available_utc"],   # what that replaces, append-only (calendar_versions.py)
     "news": ["item_id"],
     # data/quarantine.py: a re-run after a crash between the quarantine copy and the table rewrite adds no second copy
     "ticks_quarantine": ["ts_utc", "bid", "ask", "from_table"],
@@ -152,7 +153,8 @@ class Store:
 
     # ------------------------------------------------------------------ write
     def append(self, table: str, df: pd.DataFrame, *, source: str, symbol: str = "XAUUSD", dedupe: bool = True,
-               keep: Literal["first", "last"] = "last", sticky: str | tuple[str, ...] = ()) -> int:
+               keep: Literal["first", "last"] = "last", sticky: str | tuple[str, ...] = (),
+               lock_timeout_s: float | None = None) -> int:
         """Append rows, de-duplicating against the key columns within each partition.
 
         dedupe=False writes each call as a new part file without reading the partition back: for append-only
@@ -163,7 +165,9 @@ class Store:
         `sticky` (with dedupe): boolean column(s): a row flagged in any of them is never replaced by a later copy of
         its key flagged in none (the flagged row stays, with its write time); a newer copy flagged in any still
         replaces it. Decided under the partition lock, so two writers racing on one key cannot lose a flag
-        (engine/history.py BarWriter: two engines on one broker feed)."""
+        (engine/history.py BarWriter: two engines on one broker feed).
+
+        `lock_timeout_s` bounds the wait for each partition's lock (StoreLockTimeout); None waits."""
         if keep not in ("first", "last") or (keep == "first" and not dedupe):
             raise ValueError("keep='first' needs dedupe (it compares with the stored rows)")
         if df.empty:
@@ -179,7 +183,7 @@ class Store:
         for (y, m), part in df.groupby([df["ts_utc"].dt.year, df["ts_utc"].dt.month]):
             pdir = self.partition_dir(table, source, symbol, part["ts_utc"].iloc[0])
             pdir.mkdir(parents=True, exist_ok=True)
-            with self._partition_lock(pdir):
+            with self._partition_lock(pdir, lock_timeout_s):
                 old_files = sorted(pdir.glob("*.parquet"))
                 existing = self._read_partition(pdir) if dedupe else None
                 if keep == "first":

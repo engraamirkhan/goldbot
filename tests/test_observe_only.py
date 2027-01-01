@@ -44,6 +44,7 @@ def isolated(tmp_path, monkeypatch) -> Iterator[Path]:
     monkeypatch.setattr(acc_mod, "ROOT", tmp_path)
     monkeypatch.setattr(acc_mod, "keyring", None)
     monkeypatch.setattr(acc_mod, "_PLATFORM", "linux")
+    monkeypatch.setattr(acc_mod, "gate_unmet", lambda gate: [])     # met on the evidence: tests/test_gate_lost_record.py
     monkeypatch.setenv("GOLDBOT_ALLOW_PLAINTEXT", "1")
     yield cfg
     acc_mod.register_prompter(None)

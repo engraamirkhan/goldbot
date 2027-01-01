@@ -928,7 +928,7 @@ findings:
     # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: trading-safety sign-off of PR 491 (64bf4372); due before any unlock_live on icm-live or vantage-live, whichever
       comes first; check in goldbot/ops/checks/engine.py reading the reason the engine writes to its state file. Re-dated 2026-12-31 from 2027-01-15 to 2027-02-26 (product-owner) - it can fire only on a live engine, and none exists. A live unlock is refused while this row is open. Still exposed - a live engine that started without the real-money limits would raise no named health FAIL or alert. The check and its test need no box and are done before any live account is enabled. Keeps its live tag
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2027-01-01, evidence: "health FAILs real_money_mismatch by account and alerts, from the reason the engine itself writes to its state file (wind_down); tests/test_real_money_mismatch_health.py runs the real engine start; trading-safety GO 2027-01-01"}}
 
   # ---------------------------------------------------------------- ADR 0106 lane 3 (reproducibility and model quality)
   - id: GM2-SEED-STABILITY
@@ -1380,7 +1380,7 @@ findings:
     # rebuild condition (cfo-ruling 2026-12-21); the provider disabled the vantage box (incident 2026-12-21), so no
     # vantage arm can send
     source: research-director ruling 2026-12-07 (stop distance against the quoted spread and the broker stops level)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2027-01-01, evidence: "docs/ops/note-2027-01-01-vantage-10016.md: a target one point over the broker minimum was built on a quote about 6 s old, and the stored ticks show the ask below that target for nearly all of the 2 s before the send; the exact quote the broker judged is not proven. The guard gap is TARGET-GUARD-QUOTE-AGE"}}
 
   - id: DEPLOY-RULE4-DAILY-BREAK
     title: Rule 4 no longer false-FAILs gold-only accounts after an evening deploy (decisions gap in the pre-close / daily-break quiet window)
@@ -2007,7 +2007,7 @@ findings:
     due: 2027-02-26
     blocks_live: true
     source: "trading-safety review 2026-12-31 of the closed-trade evidence fix: evaluate_gates lists the error but GateStatus.met ignores it, and record_gate checks no threshold, so the paper gate can pass on the trades that survived. Pass: paper and live items read not met in those states and while the broker ledger shows a close that no record holds (the reports and stop_rule must name that case too, not exploration-only accounts); stop_rule does not drop from FAIL to WARN because the losing trade vanished; record_gate refuses a gate whose items are not met; any paper_to_tiny_live recorded before the fix is evaluated again"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2027-01-01, evidence: "the paper and live gates and stop_rule fail closed on lost, unreadable or unknown closed-trade evidence, including a store created again empty, and record-gate and unlock-live evaluate the gate again; tests/test_gate_lost_record.py; trading-safety GO 2027-01-01. The double-loss case is GATE-DOUBLE-LOSS"}}
 
   - id: START-CONDITIONS-IN-CODE
     title: An engine start is refused while a finding the ROADMAP requires closed before it is open
@@ -2031,7 +2031,7 @@ findings:
     severity: medium
     due: 2027-02-26
     source: "sre 2026-12-31: job:<name> health reads only last_ok, so a job answering no_file, stale or skipped reads OK for ever (long_history_refresh did for 48 runs, ten scorecards). Pass: a job result says whether it produced anything, and health WARNs after a stated number of days without output, with a list of jobs allowed to be idle and why"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2027-01-01, evidence: "every scheduled job declares its output and warns after its stated days without any; idle carries a reason; tests/test_job_output.py; code review GO 2027-01-01"}}
 
   - id: ROOT-UNIT-DRIFT
     title: Health shows a root-installed systemd unit that differs from the repo
@@ -2063,4 +2063,30 @@ findings:
     severity: low
     due: 2027-02-26
     source: "security review 2026-12-31: the approval now records its plan before the bot writes who tapped, and a locked health_outages.db can hold that for several seconds; a crash in between leaves an approval without its audit row. The approval itself is written first and is not affected. Pass: the audit row comes first, or the plan is recorded off the event loop with a short timeout, with a test"
+    check: {fn: manual, params: {}}
+
+  - id: TARGET-GUARD-QUOTE-AGE
+    title: A target or stop too close for the age of its quote is refused before the send
+    owner: trading-safety-reviewer
+    severity: low
+    due: 2027-03-31
+    source: "cause note of VANTAGE-10016, 2027-01-01: target_below_min compares the distance with the broker minimum only, so a target one cent over it is sent on a quote several seconds old and can already be behind the market; the send recorded at 01:15:06.8 on 2026-12-07 used a bid last quoted 6.4 s earlier, and 47 percent of Vantage gold fills moved more than that target. Pass: the distance is checked again on a fresh quote at the send, refusal only, never an exit or a stop move, with a test. Before any arm with a box-edge target, or any Vantage arm, sends"
+    check: {fn: manual, params: {}}
+
+  - id: GATE-DOUBLE-LOSS
+    title: A gate cannot pass after both the ledger store and older closed trades are lost
+    owner: trading-safety-reviewer
+    severity: low
+    due: 2027-03-31
+    source: "trading-safety review 2027-01-01: when the ledger store and some closed trades are both lost, the next ledger report clears the gap although it compares only about one day of closes, so older losses stay hidden and a gate could pass; with no trade left stop_rule reads ok, while the gates stay not met. Pass: the gates need ledger coverage back to the start of the paper period, or a recorded restore check, with a test"
+    blocks_live: true
+    check: {fn: manual, params: {}}
+
+  - id: GATE-ADV-UNWIRED
+    title: The gate report is given the reference daily volume the real-money rehearsal needs
+    owner: implementer
+    severity: medium
+    due: 2027-03-31
+    source: "author and trading-safety 2027-01-01: report_now passes no reference daily volume, so as_if_real_money can never be met and the paper gate can be neither recorded nor unlocked. It fails closed. Pass: the sourced volume of each instrument is passed, a missing one still reads not met, with a test and a trading-safety review, because this makes a gate reachable"
+    blocks_live: true
     check: {fn: manual, params: {}}

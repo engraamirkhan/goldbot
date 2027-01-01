@@ -743,7 +743,8 @@ def test_research_analyst_runs_a_preregistered_trial_from_the_reservation(tmp_pa
 
 def test_research_analyst_refuses_a_retired_family_once_the_shared_exploration_trial_is_used(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "_walk_forward", _fake_walk_forward)
-    ctx = _ctx(tmp_path, trial_budget_quarter=20, reserved_trials_quarter={})    # open budget is not the limit
+    ctx = _ctx(tmp_path, trial_budget_quarter=20, reserved_trials_quarter={},    # neither the open budget nor the
+               open_budget_preregistered_only=[])                                # E-5 cap (next test) is the limit
     run = jobs.make_trial_runner(ctx)
     out = run("trend", {}, "research analyst: explore a retired idea")
     assert out.get("trial") == 1                            # the quarter's ONE shared exploration trial

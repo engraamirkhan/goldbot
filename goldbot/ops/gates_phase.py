@@ -52,6 +52,7 @@ What this module does and does not do:
   state/shadow_book.json (informational) and state/phase_state.json (which gates are recorded and when); `run.py
   gates` also reads gold's Dukascopy 1h bars from the local store for the buy-and-hold benchmark (`store_buy_hold`).
 * It WRITES only state/gate_report.json (the last report) and, through `record_evidence`, state/gate_evidence.json.
+* A recording and a live unlock are refused while the gate is not met here (accounts.gate_unmet reads `report_now`).
 * It never records a gate, never edits phase_state.json or accounts.yaml, never unlocks a live account, never halts,
   closes or resizes anything. Recording stays `run.py record-gate` (accounts.record_gate) and live still needs
   `unlock_live` plus the typed phrase. A stop-rule breach is reported here and as a health FAIL (the Telegram alert
@@ -81,7 +82,7 @@ from goldbot.config import GateSettings, Settings
 from goldbot.data.timeutil import opportunity_day
 from goldbot.instruments import GOLD, point_of
 from goldbot.ops.accounts import GATES
-from goldbot.ops.closed_evidence import record_errors
+from goldbot.ops.closed_evidence import evidence_gaps
 from goldbot.ops.cost_imputation import CostImputer, ImputationSummary
 from goldbot.research import cpcv, cpcv_gate
 from goldbot.research.as_if_sizing import (
@@ -122,6 +123,11 @@ COST_SHARE_MAX_UNMEASURED = 0.05
 # trading-safety review of #490 (F3): the ADR 0106 minimum equity for gold (~GBP 315: 0.01 lot at a typical stop at
 # 1 % risk); the as-if item also reports how many trades this equity would size (report only)
 AS_IF_MIN_EQUITY_USD = 400.0
+# the items computed from the closed-trade record: none is met while that record is known to be incomplete
+RECORD_ITEMS = frozenset({
+    "paper_trades", "paper_expectancy", "no_incident", "paper_gross_share", "as_if_real_money", "paper_sharpe",
+    "beats_buy_and_hold", "paper_cost_share", "live_trades", "live_expectancy", "live_drawdown", "brokers_agree",
+    "live_gross_share"})
 NEVER_UNLOCKS = ("This report never records a gate or unlocks live: record with `run.py record-gate`, "
                  "enable live with `accounts unlock-live` and the typed phrase.")
 
@@ -797,12 +803,24 @@ def _gross_share_item(name: str, note: ImputationSummary, limit: float | None) -
     return GateItem(name=name, met=share <= limit, evidence=evidence, need=f"<= {limit:.0%} of trades gross")
 
 
+def _on_record(items: list[GateItem], gaps: list[str]) -> list[GateItem]:
+    """Finding GATE-LOST-RECORD: "The phase gate reads not met while closed-trade evidence is lost, unreadable or
+    unknown": the trades left may be the ones that pass, so no required item computed from them is met. Only ever
+    turns an item to not met; the gaps themselves are in the report's errors."""
+    if not gaps:
+        return items
+    return [i.model_copy(update={"met": False, "evidence": f"{i.evidence}; closed-trade record incomplete: not counted "
+                                                           "as met (see the report's errors)"})
+            if i.required and i.name in RECORD_ITEMS else i for i in items]
+
+
 def evaluate_gates(state_dir: Path, settings: Settings, now: pd.Timestamp, trials_path: Path | None = None, *,
                    buy_hold: Mapping[str, BuyHoldRead] | None = None,
                    adv_usd: Mapping[str, float] | None = None) -> GateReport:
     """Every gate's items against the evidence; never writes anything (see `write_report`). `buy_hold`: buy-and-hold
     over the paper window per instrument (`store_buy_hold`); `adv_usd`: reference daily volume per instrument, USD
-    (ADR 0106 lane 1's reference). Either missing leaves its ADR 0106 item unmet (fail closed)."""
+    (ADR 0106 lane 1's reference). Either missing leaves its ADR 0106 item unmet (fail closed). A closed-trade record
+    that is incomplete, or cannot be shown not to be, leaves every item read from it unmet (`_on_record`)."""
     state_dir = Path(state_dir)
     cfg, cap = settings.gates, settings.risk.weekly_cap
     errors: list[str] = []
@@ -811,7 +829,8 @@ def evaluate_gates(state_dir: Path, settings: Settings, now: pd.Timestamp, trial
         errors.append(err)
     passed = [str(g) for g in st.get("gates_passed", [])]
     trades, err = load_closed_trades(state_dir)
-    errors += record_errors(state_dir, trades, err)
+    gaps = evidence_gaps(state_dir, trades, err)
+    errors += gaps
     ev = load_evidence(state_dir)
     reg_path = trials_path if trials_path is not None else _registry_path(state_dir, settings)
     rows = _trial_rows(reg_path)
@@ -972,7 +991,7 @@ def evaluate_gates(state_dir: Path, settings: Settings, now: pd.Timestamp, trial
                  threshold="paper_max_cost_share"),
         _shadow_item(state_dir),
     ]
-    gates.append(_status(2, passed, items, when))
+    gates.append(_status(2, passed, _on_record(items, gaps), when))
 
     # 3 tiny live -> full size
     live = sorted(live, key=lambda t: t.exit_utc)
@@ -1016,7 +1035,7 @@ def evaluate_gates(state_dir: Path, settings: Settings, now: pd.Timestamp, trial
         _incident_item(stop, cap),
         _gross_share_item("live_gross_share", l_note, cfg.max_gross_share),
     ]
-    gates.append(_status(3, passed, items, when))
+    gates.append(_status(3, passed, _on_record(items, gaps), when))
     return GateReport(ts=now, phase=int(st.get("phase", 0) or 0), gates_passed=passed, gates=gates, stop_rule=stop,
                       errors=errors)
 
@@ -1092,6 +1111,14 @@ def write_report(state_dir: Path, report: GateReport) -> Path:
     return f
 
 
+def report_now(state_dir: Path, settings: Settings, now: pd.Timestamp) -> GateReport:
+    """The report `gates` prints, and the one a recording and a live unlock are checked against (ops/accounts.py
+    `gate_unmet`): one evaluation, so neither can pass on inputs the other did not have."""
+    _, when, _ = phase_record(state_dir)
+    return evaluate_gates(state_dir, settings, now,
+                          buy_hold=store_buy_hold(settings, when.get("backtest_to_paper"), now))
+
+
 def main(argv: list[str], state_dir: str | Path = "state", settings: Settings | None = None,
          now: pd.Timestamp | None = None) -> int:
     """`gates [--json] [--no-write]`: print every gate as met / not met with its evidence (exit 0 always: a gate
@@ -1103,9 +1130,7 @@ def main(argv: list[str], state_dir: str | Path = "state", settings: Settings | 
     args = ap.parse_args(argv)
     settings = settings or load_settings()
     now = now if now is not None else pd.Timestamp.now("UTC")
-    _, when, _ = phase_record(Path(state_dir))
-    rep = evaluate_gates(Path(state_dir), settings, now,
-                         buy_hold=store_buy_hold(settings, when.get("backtest_to_paper"), now))
+    rep = report_now(Path(state_dir), settings, now)
     print(rep.model_dump_json(indent=1) if args.json else render(rep))
     if not args.no_write:
         write_report(Path(state_dir), rep)

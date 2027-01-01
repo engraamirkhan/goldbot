@@ -25,9 +25,12 @@ _spec.loader.exec_module(rp)
 def _no_retired_families(monkeypatch):
     """These tests drive the runner's mechanics with session_open and intraday_momentum, which are retired (R-02, R-05):
     with the settings' list, the retired families' one shared exploration trial a quarter (BACKLOG 91) would refuse
-    their second run. The guard itself is tested in tests/test_retired_family_trial_guard.py."""
+    their second run. The guard itself is tested in tests/test_retired_family_trial_guard.py. The E-5 cap of a listed
+    quarter is off for the same reason: these runs are charged to today's quarter, and from 2027Q1 each would need a
+    rule reference (tested in tests/test_director.py)."""
     settings = rp.load_settings()
-    patched = settings.model_copy(update={"research": settings.research.model_copy(update={"retired_families": []})})
+    patched = settings.model_copy(update={"research": settings.research.model_copy(update={"retired_families": [],
+                                                                                        "open_budget_preregistered_only": []})})
     monkeypatch.setattr(rp, "load_settings", lambda: patched)
 
 
@@ -60,6 +63,18 @@ def test_research_pass_reports_and_records_trials(release_dir, tmp_path, monkeyp
     monkeypatch.setattr(sys, "argv", argv + ["--from-year", "2023"])
     assert rp.main() == 0
     assert [json.loads(line)["trial"] for line in registry.read_text().splitlines()] == [1, 2]
+
+
+def test_a_capped_quarter_refuses_a_run_without_a_rule_reference(release_dir, tmp_path, monkeypatch):
+    """The E-5 cap through the script itself, whatever quarter it is today: refused, and nothing is recorded."""
+    from goldbot.research.registry import quarter_of
+    _research_settings(monkeypatch, open_budget_preregistered_only=[quarter_of()])
+    registry = tmp_path / "registry.jsonl"
+    monkeypatch.setattr(sys, "argv", ["research_pass.py", "--bars", str(release_dir), "--registry", str(registry),
+                                      "--report", str(tmp_path / "report.md"), "--skip-screen"])
+    with pytest.raises(SystemExit, match="E-5 cap"):
+        rp.main()
+    assert not registry.exists() or not registry.read_text().strip()
 
 
 def test_missing_files_fail_clearly(tmp_path, monkeypatch):

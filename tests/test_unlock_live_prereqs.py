@@ -31,6 +31,7 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(acc_mod, "ROOT", tmp_path)
     monkeypatch.setattr(acc_mod, "keyring", None)
     monkeypatch.setattr(acc_mod, "_PLATFORM", "linux")
+    monkeypatch.setattr(acc_mod, "gate_unmet", lambda gate: [])     # met on the evidence: tests/test_gate_lost_record.py
     acc_mod.PHASE_FILE.write_text(json.dumps({"phase": 4, "gates_passed": list(acc_mod.GATES)}))
     yield p
 
@@ -97,7 +98,7 @@ def test_the_shipped_register_tags_the_prerequisites():
         "BRIDGE-BIND-10013", "BXL-ORDERS-PRECONDITIONS", "BXL-WINDOW-HOLE", "CLOSED-TRADES-ABSENT",
         "CONFIG-FAULT-STOPS-ENGINE", "D1-CONTEXT-SEED", "DECISIONS-FRESHNESS", "ENG-FEATURE-PARITY",
         "ENG-RELEASE-DIRS", "EVIDENCE-LATER-REFUTED", "EXIT-FAULT-RETRY", "FOREIGN-QUOTE-READ-CLIENT",
-        "GATE-LOST-RECORD", "GM7-REBUILD-FROM-LOGS", "LEDGER-EXPLORATION-CHECK", "LEDGER-MISSING-CLOSE",
+        "GATE-ADV-UNWIRED", "GATE-DOUBLE-LOSS", "GATE-LOST-RECORD", "GM7-REBUILD-FROM-LOGS", "LEDGER-EXPLORATION-CHECK", "LEDGER-MISSING-CLOSE",
         "LIVE-START-PREREQ-RECHECK", "ORPHAN-BOOK-CLOSE", "P9-RECLAIM-EXPECTED", "SEC-3", "SEC-5", "SEC-6", "SEC-7",
         "SEC-8", "SRE-REBUILD-ALERT-GAPS", "SRE-REBUILD-DRILL", "THROTTLE-LOST-RECORD", "TWIN-PARITY",
     }

@@ -238,7 +238,8 @@ def test_bar_checks_and_stale_feed_set_dq_error(tmp_path):
 
 
 # ------------------------------------------------------------------ 5. phase gates
-def test_record_gate_appends_atomically_and_refuses_bad_names(phase_file, tmp_path, capsys):
+def test_record_gate_appends_atomically_and_refuses_bad_names(phase_file, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(acc_mod, "gate_unmet", lambda gate: [])     # met on the evidence: tests/test_gate_lost_record.py
     with pytest.raises(ValueError, match="unknown gate"):
         acc_mod.record_gate("paper_to_live", "x")
     with pytest.raises(ValueError, match="must be recorded before"):

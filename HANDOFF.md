@@ -5,6 +5,37 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- The economic calendar keeps the forecast it held before each release (CALENDAR-LAST-COPY-WINS). `calendar_events` and its readers, the
+  tier-1 blackout included, are unchanged: one current row per event. `calendar_archive` then adds each changed version to the new
+  append-only table `calendar_event_versions`, dated by when it was received (`available_utc`, not the job's slot). Research reads it with
+  `goldbot.data.calendar_versions.held_before_release` or `held_at`, never `calendar_events`, for anything a model could have known.
+- Behaviour change: a failed versions write leaves the job ok but shows as a health FAIL on the feedback-loop line until the next good run.
+- To do on the brain, once, before the first backup prune: `scripts/recover_calendar_versions.py` (dry run, then `--apply`; RUNBOOK 0.6).
+- The dashboard's public tunnel has a unit in the repo (`goldbot-dashboard-tunnel.service`): unprivileged, sandboxed, starts at boot.
+  Each start gets a new random address; the Telegram service sends it to the owner, and health `dashboard_tunnel` fails while
+  no address works. RUNBOOK 2.7 has the install, the checks and the undo. No account, no fixed name.
+- The API serves no docs pages and no schema. `scripts/export_openapi.py` still writes `web/openapi.json`.
+- Health `unit_drift` names the root-installed units and drop-ins on the brain that differ from the repo
+  (RUNBOOK 0.9 installs the repo's copy, no restart).
+- RUNBOOK 0.10 has the steps to close an unused listener and set the sshd options, with an undo that runs by itself.
+- The phase gate no longer passes on the trades that survived (finding GATE-LOST-RECORD). While the closed-trade
+  record lost trades, has an unreadable line, lacks a close the broker ledger saw, or no broker-ledger report ever
+  counted the account (also an `aux.db` lost and made again), every paper and live item read from it is not met and
+  `stop_rule` FAILs "cannot be judged" (it was a WARN, or ok without `aux.db`). A fresh install and accounts that only
+  explored are unchanged. `record-gate` now refuses a gate that `gates` shows not met, and `unlock-live` evaluates the
+  paper gate again. Exits, engines and the RiskGate are untouched. Note: `gates` passes no reference daily volume to
+  `as_if_real_money`, so the paper gate cannot be met, or recorded, until that is wired.
+- A scheduled job that runs OK but produces nothing no longer reads OK (finding JOB-PRODUCES-NOTHING). Each run leaves
+  a mark beside its result (`JobState.output`): produced, idle with the reason, or nothing. Health WARNs on
+  `job:<name>` after the job's stated days without output (3 daily, 5 weekday, 14 weekly; `goldbot/ops/job_output.py`
+  RULES). Idle is a reviewed list (switched off, reclaimed box, closed market, empty queue); any other skip reason
+  counts as nothing. A new job without a rule fails the unit suite. Output is judged on what is new (headlines and
+  ticks of the last day, a newer last bar), not on stored history; an idle run with nothing left to do ends the
+  stretch, a closed market or missing box keeps it. Marks start at the first run after the deploy, so days count from
+  there.
+- A live engine that starts without the owner's real-money limits (ADR 0106) now FAILs health by name
+  (`real_money_mismatch:<account>`, alerted on Telegram). The engine already forced the limits on and wound down; it
+  now also writes why in its state file (`wind_down`), which health reads. No live engine exists, so nothing shows today.
 - An absent closed-trade record is told apart from a new account (finding CLOSED-TRADES-ABSENT).
   `ops/closed_evidence.record_gap` reads aux.db: `no_close_yet` (nothing shows a close: silent), `elsewhere` (closes
   only in the exploration or probe ledger, or a broker close by id that no record holds), `lost` (fewer trades up to a

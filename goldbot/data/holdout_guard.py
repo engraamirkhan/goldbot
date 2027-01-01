@@ -138,6 +138,8 @@ LIVE_EXEMPT: dict[str, str] = {
     "goldbot.data.quarantine": "moves live-store rows that failed a data-quality check aside; no research output",
     "goldbot.data.ticks": "the live tick store reader the engine and reconcile use; research reads bars through "
                           "windows.py or a guarded loader",
+    "goldbot.data.calendar_versions": "economic calendar events and their receipt times from the live store and its "
+                                      "backups; reads no market bars",
     "goldbot.data.daily": "daily bars for the engine's 1d/1w warm-up; research daily readers filter < holdout",
     "goldbot.data.long_history": "the long daily history the engine's 1d/1w warm-up reads to today; research "
                                  "position loaders filter < holdout at read",

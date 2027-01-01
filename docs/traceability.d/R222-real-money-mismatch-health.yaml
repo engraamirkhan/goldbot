@@ -1,0 +1,5 @@
+id: R222
+requirement: An engine that started wound down because the owner's real-money limits (ADR 0106) were missing FAILs health by name and alerts on Telegram (finding ADR0106-REAL-MONEY-MISMATCH-HEALTH)
+status: implemented
+code: goldbot/ops/services/engine.py (`wind_down_reason`), goldbot/engine/runner.py (state file key `wind_down`), goldbot/risk/supervisor.py `REAL_MONEY_MISMATCH`; goldbot/ops/checks/engine.py `check_real_money_mismatch`
+test: tests/test_real_money_mismatch_health.py::test_an_engine_started_without_the_real_money_limits_fails_health_by_name_and_alerts; ::test_a_live_engine_with_its_limits_in_force_raises_nothing

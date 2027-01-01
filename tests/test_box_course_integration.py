@@ -35,6 +35,15 @@ def release_dir(tmp_path_factory) -> Path:
     return d
 
 
+@pytest.fixture(autouse=True)
+def _no_e5_cap(monkeypatch):
+    """These runs are charged to today's quarter; from 2027Q1 the E-5 cap would ask each for a rule reference. The cap
+    is tested in tests/test_director.py."""
+    settings = rp.load_settings()
+    research = settings.research.model_copy(update={"open_budget_preregistered_only": []})
+    monkeypatch.setattr(rp, "load_settings", lambda: settings.model_copy(update={"research": research}))
+
+
 def _run(release_dir: Path, tmp_path: Path, monkeypatch, *extra: str) -> tuple[str, list[dict]]:
     registry, report = tmp_path / "registry.jsonl", tmp_path / "report.md"
     monkeypatch.setattr(sys, "argv", ["research_pass.py", "--bars", str(release_dir), "--registry", str(registry),

@@ -502,7 +502,7 @@ unit, then `start` it (a `restart` alone keeps the wait).
 | warn `the installed unit tries every 5 s for ever` | Install the unit, below. |
 | ok `expected, ... recorded as reclaimed` | Nothing. |
 
-**A deploy never installs units.** A new brain gets them from `brain_bootstrap.sh`; a running one by this step, once per
+**A deploy never installs units** (health `unit_drift` shows one that was forgotten, 0.9). A new brain gets them from `brain_bootstrap.sh`; a running one by this step, once per
 change of the two files. Print the command on the operator machine, from the merged commit (it fills in the hashes):
 
 ```bash
@@ -551,8 +551,8 @@ Secrets go only into the secret store: on these VMs `/opt/goldbot/state/.secrets
 written to `/opt/goldbot/config/settings.local.yaml` (mode 0600, on the VM only, never committed); the wizard
 keeps every other line already in that file.
 
-Dashboard: create the Cloudflare tunnel as in section 2.7, then on the brain `sudo cloudflared service install
-<tunnel token>`.
+Dashboard: its public address comes from `goldbot-dashboard-tunnel`, which the bootstrap installs but does not start.
+Start it once the owner account exists (2.10, over the ssh window in 2.7): section 2.7.
 
 Check everything **before** starting the services:
 ```bash
@@ -1372,8 +1372,9 @@ steps in order, on the new brain unless a step says Mac. Steps marked *(not rehe
      as new as its last refresh; the weekly pull rebuilds the rest.
    * `raw/broker_m1`: `goldbot run run-job broker_m1_copy --force-rerun` writes it again from the restored bars. Until
      then `learning:broker_m1_copy` FAILs;
-   * *(not rehearsed)* the dashboard address: the tunnel as in 2.7 / 0.4. Until then, from the Mac:
-     `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then open <http://localhost:8787>;
+   * *(not rehearsed)* the dashboard address: `sudo systemctl enable --now goldbot-dashboard-tunnel` (2.7); the Telegram service
+     sends you the new one. Until then, from the Mac: `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then open
+     <http://localhost:8787>;
    * `config/settings.local.yaml`: the wizard writes only `auth` and `telegram`; add any other key you had set;
    * for each MT5 box: the drift-check ssh key and its `drift.conf` ("Checkout drift", section 6).
 7. Once health is clean, take a first backup, `goldbot run backup`. **Only after it prints a `snapshot` id**, remove the
@@ -1456,6 +1457,22 @@ swapon --show
 To restore one file only, restore into an empty folder as in step 2 and copy that file. Stop the service that
 writes it first. Restored folders are created owner-only (mode 0700): they hold the databases unencrypted.
 
+**Recover the earlier calendar versions** (finding CALENDAR-LAST-COPY-WINS). `calendar_events` keeps one current copy per
+event; `calendar_event_versions` keeps every version with the time it was received. The versions from before that table
+existed are only in the nightly backups, so run this once on the brain **before the first retention run below**, which
+thins them. It needs no service stopped, under 1 MB of scratch and under 1 MB kept, and takes about 10 minutes:
+```bash
+cd /opt/goldbot
+sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py           # dry run: counts, writes nothing
+sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py --apply   # adds them
+sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py           # must say: 0 versions to add
+```
+It only reads the backups and never writes `calendar_events`. Repeating it is safe. Not between 22:00 and 23:30 UTC, nor
+during a retention run. `rows dated differently per row than per slot` above 0 means a calendar slot was once run again with
+new values; each is dated by its own file, so nothing needs doing. If it names a snapshot it could not read, run it again. Run it again too when health says
+`calendar_archive: error calendar versions not recorded`: the news blackout is not affected (the current rows are stored
+first), and that night's backup holds the missed copy.
+
 **Monthly retention, on your Mac** (health `backup_prune` reminds you after 45 days). Once, install restic
 (`brew install restic`) and store four Keychain items; each `security` command prompts for the value:
 ```bash
@@ -1464,6 +1481,8 @@ security add-generic-password -a goldbot -s restic-password -w                 #
 security add-generic-password -a goldbot -s restic-retention-s3-access-key -w  # the RETENTION key: access key
 security add-generic-password -a goldbot -s restic-retention-s3-secret-key -w  # the RETENTION key: secret
 ```
+Before the very first run, recover the calendar versions (above): the run deletes most of the backups they are in. The
+script refuses to prune until `CALENDAR-LAST-COPY-WINS` in `config/findings.yaml` has its `done_on`; pull `main` first.
 Then, on the first weekend of each month, from the repository folder:
 ```bash
 scripts/backup_retention.sh --dry-run   # lists what would be forgotten (14 daily, 8 weekly, 12 monthly kept)
@@ -1529,6 +1548,67 @@ cat /proc/$(systemctl show -p MainPID --value goldbot-scheduler)/oom_score_adj  
 
 Undo: remove both `memory.conf` files, then `sudo systemctl daemon-reload`.
 
+These drop-ins are declared for health `unit_drift` (0.9) in `goldbot/ops/linux/systemd/dropins/`: change a limit there, in the
+unit and here together.
+
+### 0.9 Root-installed units (`unit_drift`)
+
+A deploy updates `/opt/goldbot` and installs **no** systemd unit. Health `unit_drift` compares each goldbot unit and drop-in on
+the brain with the running checkout's `goldbot/ops/linux/systemd/` (comments do not count) and warns by name:
+
+| `unit_drift` says | Do |
+| --- | --- |
+| `differs` / `not installed` | Install the repo's copy, below. |
+| `not in the repo` | Made by hand on the brain. Keep it: add the file to the repo (a drop-in under `systemd/dropins/<unit>.d/`) in a PR. Otherwise remove it, then `sudo systemctl daemon-reload`. |
+| `in run/systemd/...` or another directory | A temporary unit: a reboot removes it, and until then it hides an installed unit of the same name. Install a real one, then stop it. |
+| `can't read` | `ls -l` the file: units are `root:root`, mode 644, directories 755. |
+| `can't check` | The checkout has lost its unit files: see `checkout_drift`. |
+
+**Install the repo's copy.** On the operator machine, print one line per unit (edit the `for` list):
+
+```bash
+git fetch -q origin && SHA=$(git rev-parse origin/main); D=goldbot/ops/linux/systemd; for U in goldbot-api.service goldbot-news.service; do echo "sudo curl -fsSLo /root/$U https://raw.githubusercontent.com/engraamirkhan/goldbot/$SHA/$D/$U && echo '$(git show $SHA:$D/$U | shasum -a 256 | cut -d' ' -f1)  /root/$U' | sudo sha256sum -c - && sudo systemd-analyze verify /root/$U && sudo install -m 644 -o root -g root /root/$U /etc/systemd/system/$U && sudo systemctl daemon-reload"; done
+```
+
+On the brain, keep the present units first (`sudo cp -a /etc/systemd/system /root/units-$(date +%F)`), then run the printed
+lines. Nothing restarts. Resource limits bind at the reload, everything else (sandbox, environment, command) at the unit's next
+start; the next deploy restarts the goldbot services. **Never restart one by hand within 90 s of a deploy** (it rolls back).
+Undo: copy the unit back from that directory, then `sudo systemctl daemon-reload`.
+
+`unit_drift` reads files. It does not see a process that is older than its unit; `systemctl show <unit> -p NeedDaemonReload -p
+ActiveEnterTimestamp` does. No Telegram alert is sent (the daily digest lists it).
+
+### 0.10 Closing what a host does not use
+
+Two steps, independent, each with its undo. Neither touches trading, the dashboard or the backups.
+
+**A. The unused listener.** `rpcbind` (port 111) is for NFS, which goldbot does not use. Where avahi is installed, do the
+same with `avahi-daemon.socket avahi-daemon.service`.
+
+1. `findmnt -t nfs,nfs4; grep nfs /etc/fstab`: both must print nothing.
+2. `sudo systemctl disable --now rpcbind.socket rpcbind.service && sudo systemctl mask rpcbind.socket rpcbind.service`
+3. `ss -Hltnu 'sport = :111'` prints nothing, and `goldbot run health` is as before.
+
+Undo: `sudo systemctl unmask rpcbind.socket rpcbind.service && sudo systemctl enable --now rpcbind.socket rpcbind.service`.
+
+**B. sshd options.** No root login, no X11, and forwarding only in the direction the dashboard window of 2.7 uses. A mistake here
+locks everyone out of the only host, so the change undoes itself after 10 minutes unless you keep it. Do it in working hours,
+with a **first session left open** until the end.
+
+1. In the first session, keep the present settings to compare: `sudo sshd -T | sort > ~/sshd-before.txt`
+2. Arm the undo: `sudo systemd-run --unit=sshd-undo --on-active=10min /bin/sh -c 'rm -f /etc/ssh/sshd_config.d/10-goldbot.conf && systemctl reload ssh'`
+   and see it waiting: `systemctl list-timers sshd-undo.timer`. Without that line, stop here.
+3. Write, test, apply (a bad file is removed, not loaded):
+   `printf '%s\n' 'PermitRootLogin no' 'X11Forwarding no' 'AllowTcpForwarding local' | sudo tee /etc/ssh/sshd_config.d/10-goldbot.conf && if sudo sshd -t; then sudo systemctl reload ssh; else sudo rm -f /etc/ssh/sshd_config.d/10-goldbot.conf; fi`
+4. `sudo sshd -T | sort | diff ~/sshd-before.txt -`: exactly those three options differ. The file is read before the main one and
+   the first value wins; if an option did not change, let the undo run.
+5. From the Mac, a **new** connection: `ssh -F ~/.ssh/goldbot.conf -o BatchMode=yes -o ControlPath=none goldbot-brain 'sudo -n true && echo ok'`
+   prints `ok`, and the ssh window of 2.7 still opens the dashboard.
+6. Only then keep it: `sudo systemctl stop sshd-undo.timer && rm -f ~/sshd-before.txt`.
+
+Undo later: the command inside step 2, with `sudo sh -c`. If nobody can get in and the 10 minutes have passed: the provider's
+serial console (Instance, Console connection).
+
 ## 1. What runs where
 
 ### On the VPS: eight Windows services
@@ -1570,7 +1650,7 @@ Weekdays are Mon-Fri. A job missed while the VPS was down is run once on restart
 
 | Job | When (UTC) | What it does |
 | --- | --- | --- |
-| `calendar_archive` | Daily 06:10 | Stores the Forex Factory week in the `calendar_events` table (feeds the news blackout). |
+| `calendar_archive` | Daily 06:10 | Stores the Forex Factory week in the `calendar_events` table (feeds the news blackout), one current row per event; each changed version is also kept, with its receipt time, in `calendar_event_versions` (0.6). |
 | `daily_review` | Daily 06:15 (before the 06:45 morning report) | Learning-ops review of the day before on the three learning hosts: costs per broker and session, fill rate, refusal reasons, volume against the ~290 a day plan, arm health (`breached`/`ok` only), data and clock integrity -> `state/aux/daily_review/<day>.json` (Mondays also `weekly-<sunday>.json` with up to 4 variant proposals for the research director). Retires an arm at its pre-registered H-61 stop (the engine stops its new entries within a minute; its open trades keep every exit) and refits a cost cell after 200 fills. Opens or comments on a `learning-ops` issue on an incident or two low-volume days, and comments once a day on #34, with the `github-token`; without it the text is in `state/aux/daily_review/outbox/`. Its two lines are in the morning report. By hand: `python -m goldbot.ops.run daily-review --date YYYY-MM-DD --dry-run`. Nothing to do. |
 | `agents_presession` | Mon-Fri 06:30 | Macro and news analyst writes the pre-session briefing. |
 | `nightly_costs` | Mon-Fri 23:10 | Builds each account's spread/slippage cost table `state\costs_<account>.json`, with the swap and commission the terminal reports (`state\broker_terms_<account>.json`, written by the engine every 6 hours); re-runs the account classifier (`state\classifier_<account>.json`) every night while the class is unknown and on Fridays once it is known. Until an account has been classified (1,000+ London/New York ticks logged) or declares `account_class` in `config/accounts.yaml` (icm-demo: `raw`), its engine opens no positions and the health check warns "account class unknown"; a measured class that disagrees with the declared one makes the stricter (Standard) win and the health check warns "declared raw, measured standard: check the account type"; on a Standard account the 15m families except session-open are off. After the cost tables it runs the exploration learner and then the feature snapshots. Arm shares are equal among the enterable arms (`research.exploration.allocator`). The feature snapshots are the point-in-time default-feature row of every gold candidate, up to 600 decision bars a night (newest first; aux.db `exploration_feature_snapshots`). The job's output reports `coverage_1d`. |
@@ -1754,6 +1834,44 @@ mid-page and the desktop rail stops at 900 px there (not a bug in a real browser
 adds 360 px; `PYTHON`, `UI_SHOTS_PORT` (default 8795) and `PW_CHROMIUM_PATH` as for the e2e tests.
 
 ### 2.7 Cloudflare tunnel (dashboard from your phone, no VPN)
+
+**On the brain**: `goldbot-dashboard-tunnel.service`, a free Cloudflare "quick tunnel". No account, no token, no cost. It runs as a
+throwaway user that cannot read goldbot's files, starts at boot and never gives up.
+
+- **The address is random and changes at every start of the unit, every reboot included.** A goldbot deploy does not restart it.
+  The Telegram service reads the address from the tunnel each minute and sends you a new one, once. You sign in again there.
+- The address is private: it is not in the repo, in health or in goldbot's log. The dashboard's own login (email, password or
+  code, authenticator) is what protects it. The API's documentation pages and schema are not served.
+- No uptime promise and no fixed name: both need a Cloudflare account and a domain (a *named* tunnel).
+
+| `dashboard_tunnel` says | Do |
+| --- | --- |
+| fail `the tunnel is not connected` | `journalctl -u goldbot-dashboard-tunnel -n 30` (it prints the address: **never paste this output** anywhere). No network: it comes back by itself. `failed to request quick Tunnel` or `429`: the provider refuses for now; it tries again, at most every 5 minutes, leave it. Connected earlier and now `Unauthorized` or `tunnel not found` over and over: `sudo systemctl restart goldbot-dashboard-tunnel` (new address). Meanwhile: the ssh window below. |
+| warn `has not been sent yet` for more than 2 minutes | The Telegram service: `journalctl -u goldbot-telegram -n 50 \| grep 'address pass'`, `heartbeat:telegram`. |
+| no line, but you expect one | The unit is not enabled: `sudo systemctl enable --now goldbot-dashboard-tunnel`. |
+
+Without a tunnel, from the Mac: `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then <http://localhost:8787>.
+
+**Starting it, also beside a tunnel somebody started by hand (`<old unit>`).** Two tunnels can run side by side, so the
+dashboard stays reachable.
+
+1. Install the unit: 0.9, with `goldbot-dashboard-tunnel.service` in the list. Nothing starts.
+2. `sudo systemctl enable --now goldbot-dashboard-tunnel`. Telegram sends the address within about a minute.
+3. On the brain, check the running process itself. The first line shows `Uid` as one number of 61184 or more four times,
+   `CapEff` all zeros and `NoNewPrivs` 1. The second (inside its view of the disk, as its user) and the third (inside its
+   network filter; `200` first, as proof that the test itself works) both end in `blocked`:
+   `P=$(systemctl show -p MainPID --value goldbot-dashboard-tunnel); grep -E '^(Uid|CapEff|NoNewPrivs)' /proc/$P/status`
+   `U=$(stat -c %u /proc/$P); sudo nsenter -t $P -m -S $U -G $U /bin/sh -c 'ls / >/dev/null && { ls /opt/goldbot >/dev/null 2>&1 && echo OPEN || echo blocked; }'`
+   `sudo /bin/sh -c 'echo $$ > /sys/fs/cgroup/system.slice/goldbot-dashboard-tunnel.service/cgroup.procs && curl -s -m 5 -o /dev/null -w "%{http_code}\n" http://127.0.0.1:20251/ready && { curl -s -m 5 -o /dev/null http://169.254.169.254/ && echo OPEN || echo blocked; }'`
+4. From outside, on the Mac. It must print `200`, then `closed`, and shows no address:
+   `A=$(ssh -F ~/.ssh/goldbot.conf -o BatchMode=yes goldbot-brain curl -s http://127.0.0.1:20251/quicktunnel | sed -E 's/.*"hostname":"([^"]+)".*/\1/'); curl -s -o /dev/null -w '%{http_code}\n' "https://$A/api/auth/state"; curl -s "https://$A/openapi.json" | grep -q '"paths"' && echo OPEN || echo closed`
+5. `goldbot run health | grep dashboard_tunnel` is OK: the owner has the address. Only then, if there is one:
+   `sudo systemctl stop <old unit>`. Its address is dead for good.
+
+Undo before step 5: `sudo systemctl disable --now goldbot-dashboard-tunnel`; the old address was not touched. After it no command
+brings the old address back: fix the unit, or use the ssh window.
+
+**On a Windows VPS** (named tunnel):
 
 1. In the Cloudflare Zero Trust dashboard create a tunnel and a public hostname for it; route the hostname to
    `http://localhost:8787`.
@@ -2325,11 +2443,12 @@ minimum days, trades per broker) must be signed off by you before the first pape
 that, never to pass a gate. The paper and live record is `state\closed_trades.jsonl`; until the engine writes it,
 the paper and live items read "not met".
 
-**`closed-trade record lost trades`** (health `stop_rule` or the broker reconciliation WARNs, dq_event `closed_trades_absent`):
+**`closed-trade record lost trades`** (health `stop_rule` FAILs, the broker reconciliation WARNs, dq_event `closed_trades_absent`):
 an account's `closed_trades_<account>.jsonl` holds fewer trades up to a day than the broker ledger counted that day. Take the file from
 the last backup that has the trades (`goldbot.ops.backup`, restored into an empty folder). With the engine stopped,
-append its lines to the file in `state`: a position that is in it twice is counted once. The
-warning clears only once the missing trades are back in the file; new closes never clear it.
+append its lines to the file in `state`: a position that is in it twice is counted once. It
+clears only once the missing trades are back in the file; new closes never clear it. Until then the paper and live
+gate items read from the record are not met.
 
 **Stop rule.** `gates` and the health check `stop_rule` also evaluate the design's stop rule: after 18 months of
 paper plus live, more than 500 pooled trades with the lower 90% confidence bound on expectancy still below zero, or
@@ -2337,6 +2456,10 @@ any single trade losing more than the weekly cap (5% of equity). A breach makes 
 `STOP RULE BREACHED`, which Telegram announces once. It **does not** halt, close or resize anything; the RiskGate's
 caps and kill switch keep working as before. The design says the project stops: send `/halt` (or press Halt on the
 dashboard) and review before doing anything else.
+`stop_rule` also FAILs with `cannot be judged, closed-trade record incomplete (...)` when the record lost trades, has an
+unreadable line, misses a close the broker ledger saw, belongs to an account no broker-ledger report ever counted (an
+`aux.db` lost and made again, or a first trade before the next nightly `broker_ledger`), or `aux.db` cannot be read: the trade that breaches the rule may
+be the missing one. That is not a breach: repair what the line names (above). Nothing is halted and exits keep running.
 
 **Real-money limits (ADR 0106, in code, `goldbot/risk/real_money.py`).** On every live account, and on any account
 whose terminal reports a real login, the RiskGate also applies the owner's limits beside the standing ones (the
@@ -2344,8 +2467,8 @@ stricter wins): 1 % a trade with its round trip, the rest of the day's 2 % per e
 once two account reads reach 2 % (kept across restarts, cleared at 00:00 UTC), a halt at 15 % at the latest (12 %
 first), and each order within 1 % of the instrument's reference daily volume (`config/data/adv_reference.yaml`; a
 missing or stale figure refuses every real-money entry, `rm_volume_unknown`). An engine that starts on such an
-account without them forces them on and winds down (entries refused, exits run): read the journal line and fix the
-config before restarting.
+account without them forces them on and winds down (entries refused, exits run): health
+FAILs as `real_money_mismatch:<account>` with the reason and Telegram says so; fix the config before restarting.
 
 **Withdraw from a real-money account only when it is flat, then re-arm.** A withdrawal on real money never lowers the
 day, week or high-water marks (ADR 0042), so 2 % of the balance latches the day, 8 % sizes down, 12 % is a confirmed
@@ -2357,8 +2480,8 @@ Live trading is locked in two independent places, and **both** must agree:
 1. **The phase gate file** `C:\goldbot\state\phase_state.json` must list the gate `paper_to_tiny_live` in
    `gates_passed`. Without the file goldbot assumes `{"phase": 0, "gates_passed": []}`. Only
    `python -m goldbot.ops.run record-gate <gate> --evidence state\gate_report.json` writes this file (gates in
-   order, with a timestamp and the evidence file's hash): you record the gate yourself, and only when `gates` shows
-   it MET. Neither `gates` nor the health check ever records a gate. Do not create the file to "try live". The
+   order, with a timestamp and the evidence file's hash): you record the gate yourself, and the command
+   refuses one that `gates` shows NOT MET. `unlock-live` evaluates the paper gate again, so an old record is not enough. Neither `gates` nor the health check ever records a gate. Do not create the file to "try live". The
    only key the unlock reads is `gates_passed`; the gate report reads `gate_log` timestamps for the phase clocks.
    The recorded form is:
 
@@ -2939,6 +3062,13 @@ the posterior age is not judged.
 Never FAIL (deploy-watch note): `dp_serving` and `rl_chain` read ok, or are absent, while DP and RL are off on
 purpose. A deploy that turns either one to WARN is reported as `deployed_degraded` with its name. Read the line
 before acting: it is not a reason to roll back. Tests: tests/test_rl_chain_health.py.
+
+### A scheduled job that runs but produces nothing (`job:<name>` WARN "produced nothing since ...")
+The job finishes without an error and gave no output for its stated days (`goldbot/ops/job_output.py` RULES: 3 for a
+daily job, 5 for a weekday one, 14 for a weekly one). Output is what is new: the last day's ticks or headlines, a newer last bar, never stored history. The line quotes what the job answered: fix that cause, then re-run the job (below)
+or wait for its next slot; the first run with output clears it. A line that says `idle: <why>` is a job with
+legitimately nothing to do (switched off, no broker box, market closed, empty queue) and needs nothing. Nothing here
+trades or blocks an entry or an exit.
 
 ### Re-running a scheduled job (`run-job`, `job:<name>` failed)
 

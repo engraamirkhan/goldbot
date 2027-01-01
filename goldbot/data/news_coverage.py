@@ -100,10 +100,20 @@ def _recorded(store: Store) -> set[tuple[pd.Timestamp, pd.Timestamp]]:
                                                                 pd.to_datetime(ev["span_to"], utc=True))}
 
 
+def _received(news: pd.DataFrame, lo: pd.Timestamp, hi: pd.Timestamp) -> int:
+    """Fresh headlines the collector received in (lo, hi]: what shows it still works (`rows` is all it ever stored)."""
+    if news.empty:
+        return 0
+    adm = nf._admissible(news)
+    rec = adm.loc[nf._fresh(adm), "received_utc"]
+    return int(((rec > lo) & (rec <= hi)).sum())
+
+
 def run(store: Store, now: pd.Timestamp) -> dict[str, Any]:
-    """The daily job: readout + outages; each new outage written once to dq_events (warning)."""
+    """The daily job: readout, the headlines of the last day and outages; each new outage written once to dq_events (warning)."""
     news = store.read("news")
     out = readout(news, now)
+    out["rows_last_day"] = _received(news, now - pd.Timedelta(days=1), now)
     gaps = outages(news)
     seen = _recorded(store)
     new = [g for g in gaps if (g["span_from"], g["span_to"]) not in seen]

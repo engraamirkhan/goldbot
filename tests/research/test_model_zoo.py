@@ -3,6 +3,7 @@ item 5 tests, on synthetic rows only (no history label is read here)."""
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ from goldbot.research import windows as W
 from goldbot.research.model import MAX_FEATURES
 from goldbot.research.registry import NOT_STARTED_POWER, TrialRegistry
 
+IN_2026Q4 = datetime(2026, 12, 1, tzinfo=timezone.utc)     # the quarter Stage L may be booked in, whatever today is
 BLOCKS = (2011, 2012, 2013)          # a short walk for speed; the pinned walk is 2011..2017
 SETTINGS = load_settings()
 
@@ -443,9 +445,9 @@ def test_a_started_stage_zero_writes_nothing_and_stage_l_books_eight_once(tmp_pa
     reg_file = tmp_path / "registry.jsonl"
     assert v.started and (not reg_file.exists() or not reg_file.read_text().strip())
     s = SETTINGS
-    booked = Z.book_stage_l(reg, s, stage0=v, agent_id="test")
+    booked = Z.book_stage_l(reg, s, stage0=v, agent_id="test", now=IN_2026Q4)
     assert [r["config"]["candidate"] for r in booked] == list(Z.CANDIDATES) and reg.n_trials == 8
-    assert Z.book_stage_l(reg, s, stage0=v, agent_id="test") == [] and reg.n_trials == 8
+    assert Z.book_stage_l(reg, s, stage0=v, agent_id="test", now=IN_2026Q4) == [] and reg.n_trials == 8
 
 
 def test_the_h101_card_holds_at_most_one_day_so_hold_overlap_leaves_its_verdict_unchanged() -> None:
@@ -670,7 +672,6 @@ def test_stage_l_is_refused_after_a_not_started_power_row_of_this_spec(tmp_path:
 
 def test_stage_l_books_only_in_the_allocated_quarter(tmp_path: Path) -> None:
     """Quant 5: the 8 K are allocated from 2026Q4; any other quarter is refused."""
-    from datetime import datetime, timezone
     reg = TrialRegistry(tmp_path / "registry.jsonl")
     good, _ = Z.stage0(Z.count_table(_counts(3, 120)), excluded=(), settings=SETTINGS)
     with pytest.raises(Z.QuarterRefused):
@@ -683,7 +684,8 @@ def test_stage_l_rows_carry_the_provenance(tmp_path: Path) -> None:
     frozen hash are written back as evidence."""
     reg = TrialRegistry(tmp_path / "registry.jsonl")
     good, _ = Z.stage0(Z.count_table(_counts(3, 120)), excluded=(), settings=SETTINGS)
-    rows = Z.book_stage_l(reg, SETTINGS, stage0=good, agent_id="t", provenance={"git_sha": "abc", "learn_rows_sha256": "f00"})
+    rows = Z.book_stage_l(reg, SETTINGS, stage0=good, agent_id="t", now=IN_2026Q4,
+                          provenance={"git_sha": "abc", "learn_rows_sha256": "f00"})
     assert all(r["results"]["git_sha"] == "abc" and r["results"]["learn_rows_sha256"] == "f00"
                and r["results"]["stage0"]["started"] for r in rows)
     Z.write_back_stage_l(reg, {"verdict": "NULL", "continuing": []}, frozen_hash="h")
@@ -720,7 +722,7 @@ def test_learn_is_refused_once_a_stage_l_outcome_was_written_back(tmp_path: Path
     reg_path = tmp_path / "registry.jsonl"
     reg = TrialRegistry(reg_path)
     good, _ = Z.stage0(Z.count_table(_counts(3, 120)), excluded=(), settings=SETTINGS)
-    Z.book_stage_l(reg, SETTINGS, stage0=good, agent_id="t")
+    Z.book_stage_l(reg, SETTINGS, stage0=good, agent_id="t", now=IN_2026Q4)
     assert not Z.stage_l_written_back(reg)
     Z.write_back_stage_l(reg, {"verdict": "NULL"}, frozen_hash="h")
     assert Z.stage_l_written_back(reg)
