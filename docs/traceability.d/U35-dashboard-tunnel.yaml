@@ -1,0 +1,5 @@
+id: U35
+requirement: The dashboard's public tunnel runs without privileges or sight of goldbot's files and starts at boot; the owner is sent each new address privately and once; health fails while no address works; the API serves neither docs pages nor its schema
+status: implemented (2027-01-01, branch fix/tunnel-0101); installed by RUNBOOK 2.7, not by a deploy; the address is random
+code: goldbot/ops/linux/systemd/goldbot-dashboard-tunnel.service; goldbot/ops/dashboard_address.py; goldbot/telegram/bot.py (_address_pass); goldbot/ops/checks/dashboard_tunnel.py; goldbot/api/app.py (create_app); docs/RUNBOOK.md (2.7)
+test: tests/test_dashboard_tunnel.py
