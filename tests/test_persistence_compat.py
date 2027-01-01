@@ -41,6 +41,7 @@ from goldbot.execution.costs import (
 from goldbot.ops import health, jobs, ledger, scheduler
 from goldbot.ops.findings import FindingStatus
 from goldbot.ops.gates_phase import ClosedTrade, append_closed_trade, load_closed_trades
+from goldbot.ops.job_output import OutputMark
 from goldbot.ops.monthly_review import MonthlyReview
 from goldbot.ops.observe import ObserveStatus
 from goldbot.ops.swap_reconcile import SwapReconciliation
@@ -210,12 +211,14 @@ def case_costs(tmp: Path) -> None:
 
 def case_scheduler(tmp: Path) -> None:
     sched = scheduler.Scheduler(tmp / "scheduler.json", clock=lambda: T0)
-    st = scheduler.JobState(last_slot=T0, runs=2)
-    (tmp / "scheduler.json").write_text(json.dumps({"jobs": {"j": _newer(st.model_dump(mode="json"))}}))
+    st = scheduler.JobState(last_slot=T0, runs=2, output=OutputMark(state="nothing", why="0 rows", since=T0))
+    newer = _newer(st.model_dump(mode="json"))
+    newer["output"] = _newer(newer["output"])
+    (tmp / "scheduler.json").write_text(json.dumps({"jobs": {"j": newer}}))
     assert scheduler._file_jobs(tmp / "scheduler.json")[0] == {"j": st}
     with sched.db.write() as conn:
         conn.execute("INSERT INTO scheduler_jobs (name, body) VALUES (?, ?)",
-                     ("j", json.dumps(_newer(st.model_dump(mode="json")))))
+                     ("j", json.dumps(newer)))
         assert scheduler.merge_scheduler_json(tmp / "scheduler.json", conn) == 0     # same slot: the DB row stays
     assert scheduler.Scheduler(tmp / "other.json", clock=lambda: T0).state == {"j": st}
 
@@ -562,6 +565,7 @@ def test_every_persisted_record_model_has_a_compat_case():
     from goldbot.research import daily_review as dr
     covered = {ClosedTrade, Proposal, VersionBook, PerfStats, ModelEntry, Member, ResearchPlan,
                BrokerTerms, CostTable, PublishedCostTable, scheduler.JobState, health.WatchState, health.HealthReport,
+               OutputMark,             # JobState.output: case_scheduler
                DigestState, OutboxState, crossfeed.ReconcileReport, ledger.LedgerReport,
                ledger.BalanceSnapshot, ledger.BalanceDeal, hwm.HwmConfirmation, PilotState, limits_profile.LimitsState,
                limits_profile.LimitsChange, adaptive.AdaptiveState, adaptive.RiskTerm, DsrInputs, DaySummedDsr,

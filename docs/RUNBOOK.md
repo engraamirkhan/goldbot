@@ -2944,6 +2944,13 @@ Never FAIL (deploy-watch note): `dp_serving` and `rl_chain` read ok, or are abse
 purpose. A deploy that turns either one to WARN is reported as `deployed_degraded` with its name. Read the line
 before acting: it is not a reason to roll back. Tests: tests/test_rl_chain_health.py.
 
+### A scheduled job that runs but produces nothing (`job:<name>` WARN "produced nothing since ...")
+The job finishes without an error and gave no output for its stated days (`goldbot/ops/job_output.py` RULES: 3 for a
+daily job, 5 for a weekday one, 14 for a weekly one). The line quotes what the job answered: fix that cause, then re-run the job (below)
+or wait for its next slot; the first run with output clears it. A line that says `idle: <why>` is a job with
+legitimately nothing to do (switched off, no broker box, market closed, empty queue) and needs nothing. Nothing here
+trades or blocks an entry or an exit.
+
 ### Re-running a scheduled job (`run-job`, `job:<name>` failed)
 
 Use it when `job:<name>` reads failed (or a slot was skipped) and the next slot is too far away, for example the

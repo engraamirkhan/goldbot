@@ -1821,7 +1821,8 @@ def broker_m1_copy(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     start = max(BC.CAPTURE_FROM, pd.Period(months[0], freq="M").to_timestamp().tz_localize("UTC"))
     bars = BC.read_capture(ctx.store, BC.REFERENCE_ACCOUNT, start=start)
     out = BC.copy_months(bars, slot, months=months, raw_dir=BC.RAW_DIR)
-    out["capture"] = BC.judge_capture(bars, slot)[1]
+    status, out["capture"] = BC.judge_capture(bars, slot)
+    out["capture_ok"] = status == "ok"               # the job's output (goldbot/ops/job_output.py)
     return out
 
 
