@@ -25,9 +25,12 @@ _spec.loader.exec_module(rp)
 def _no_retired_families(monkeypatch):
     """These tests drive the runner's mechanics with session_open and intraday_momentum, which are retired (R-02, R-05):
     with the settings' list, the retired families' one shared exploration trial a quarter (BACKLOG 91) would refuse
-    their second run. The guard itself is tested in tests/test_retired_family_trial_guard.py."""
+    their second run. The guard itself is tested in tests/test_retired_family_trial_guard.py. The E-5 cap of a listed
+    quarter is off for the same reason: these runs are charged to today's quarter, and from 2027Q1 each would need a
+    rule reference (tested in tests/test_director.py)."""
     settings = rp.load_settings()
-    patched = settings.model_copy(update={"research": settings.research.model_copy(update={"retired_families": []})})
+    patched = settings.model_copy(update={"research": settings.research.model_copy(update={"retired_families": [],
+                                                                                        "open_budget_preregistered_only": []})})
     monkeypatch.setattr(rp, "load_settings", lambda: patched)
 
 
