@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from goldbot.config import load_settings
+from goldbot.db import Database
 from goldbot.instruments import GOLD
 from goldbot.ops import accounts, gates_phase, health
 from goldbot.ops.cost_imputation import CostImputer
@@ -122,6 +123,8 @@ def full_state(tmp_path: Path) -> tuple[Path, Path]:
     live = (trades_over(150, 0.000601, 390, 10, mode="live", broker="icmarkets")
             + trades_over(150, 0.000601, 389, 11, mode="live", broker="vantage"))
     write_trades(state, paper + live)
+    with Database.open(state, "aux").write():     # what every running install has: without it nothing can be told lost
+        pass
     return state, trials
 
 
@@ -561,8 +564,8 @@ def test_stop_rule_health_check_fails_with_what_it_does(tmp_path):
     assert "/halt" in c.reason and "Nothing was halted automatically" in c.reason
     assert "stop_rule" in health.run_checks(ctx(tmp_path)).failing()
     for f in gates_phase.closed_trade_files(tmp_path):
-        f.write_text("{not json\n")                                    # an unreadable record: warn, never "ok"
-    assert health.check_stop_rule(ctx(tmp_path)).status == "warn"
+        f.write_text("{not json\n")                     # the breach's evidence is gone: still a FAIL (GATE-LOST-RECORD)
+    assert health.check_stop_rule(ctx(tmp_path)).status == "fail"
 
 
 def test_phase_gates_health_check_names_the_next_gate(tmp_path):
@@ -587,14 +590,16 @@ def test_nothing_here_records_a_gate_unlocks_live_or_touches_risk_state(tmp_path
         raise AssertionError("gate evaluation must never record a gate, unlock live or edit accounts.yaml")
     for fn in ("unlock_live", "record_gate", "_edit_yaml_line", "set_secret"):
         monkeypatch.setattr(accounts, fn, forbidden)
-    before = {p.name: p.read_bytes() for p in state.iterdir()}
+    def files() -> dict[str, bytes]:              # a read-only look at aux.db opens its -wal and -shm beside it
+        return {p.name: p.read_bytes() for p in state.iterdir() if p.name not in ("aux.db-wal", "aux.db-shm")}
+    before = files()
 
     monkeypatch.setattr(gates_phase, "_registry_path", lambda s, st: trials)
     assert gates_phase.main([], state_dir=state, settings=SETTINGS, now=NOW) == 0
     assert "stop rule: BREACHED" in capsys.readouterr().out
     health.run_checks(ctx(state))
 
-    after = {p.name: p.read_bytes() for p in state.iterdir()}
+    after = files()
     assert set(after) - set(before) == {gates_phase.REPORT_FILE}             # the report is the only new file
     assert {k: v for k, v in after.items() if k in before} == before          # phase_state, trades, evidence unchanged
     assert not any(n.startswith(("control", "risk_", "drift")) for n in after)

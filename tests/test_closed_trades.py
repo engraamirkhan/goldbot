@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from goldbot.config import load_settings
+from goldbot.db import Database
 from goldbot.engine import ConstantModel, Engine, EngineConfig, runner
 from goldbot.execution.broker import OrderResult, Tick
 from goldbot.execution.paper import PaperBroker
@@ -274,6 +275,8 @@ def test_gates_count_the_paper_trades_the_engine_recorded(tmp_path):
         pb.on_tick(Tick(ts_utc=T0 + pd.Timedelta(hours=k, minutes=30), bid=2002.5, ask=2002.5))
         pb.on_tick(Tick(ts_utc=T0 + pd.Timedelta(hours=k, minutes=31), bid=2000.0, ask=2000.0))
         _settle(eng)
+    with Database.open(tmp_path, "aux").write():  # the running install's ledgers: nothing in them says a trade is lost
+        pass
     rep = evaluate_gates(tmp_path, load_settings(), T0 + pd.Timedelta(days=1), trials_path=tmp_path / "none.jsonl")
     gate = next(g for g in rep.gates if g.gate == "paper_to_tiny_live")
     item = next(i for i in gate.items if i.name == "paper_trades")

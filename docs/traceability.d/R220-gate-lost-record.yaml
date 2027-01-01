@@ -1,0 +1,5 @@
+id: R220
+requirement: "The phase gate reads not met while closed-trade evidence is lost, unreadable or unknown, or the broker ledger shows a close that no record holds; a stop-rule breach never eases because its trade is gone; a recording and a live unlock are refused while the gate is not met (finding GATE-LOST-RECORD)"
+status: implemented
+code: "goldbot/ops/closed_evidence.py `evidence_gaps`; goldbot/ops/gates_phase.py `_on_record`, `report_now`; goldbot/ops/checks/risk.py `check_stop_rule`; goldbot/ops/accounts.py `gate_unmet`, `record_gate`, `unlock_live`"
+test: "tests/test_gate_lost_record.py::test_the_paper_and_live_gates_read_not_met_while_closed_trade_evidence_is_missing_or_unknown; ::test_a_stop_rule_breach_stays_a_fail_when_the_losing_trade_vanishes; ::test_a_gate_is_recorded_only_when_its_items_are_met; ::test_a_paper_gate_recorded_earlier_is_evaluated_again_before_a_live_unlock; ::test_an_account_that_only_explored_leaves_the_gates_and_the_stop_rule_as_they_were"

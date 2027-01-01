@@ -31,6 +31,7 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(acc_mod, "ROOT", tmp_path)
     monkeypatch.setattr(acc_mod, "keyring", None)
     monkeypatch.setattr(acc_mod, "_PLATFORM", "linux")
+    monkeypatch.setattr(acc_mod, "gate_unmet", lambda gate: [])     # met on the evidence: tests/test_gate_lost_record.py
     acc_mod.PHASE_FILE.write_text(json.dumps({"phase": 4, "gates_passed": list(acc_mod.GATES)}))
     yield p
 

@@ -42,6 +42,7 @@ _READ_ERRORS = (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError)
 class RecordGap(FrozenRecord):
     state: Literal["no_close_yet", "elsewhere", "lost", "unknown"]
     detail: str
+    broker: bool = False                 # `elsewhere` because of the broker ledger: a close that no record holds at all
 
     @property
     def absent(self) -> bool:
@@ -82,8 +83,8 @@ def _gap(conn: sqlite3.Connection, rows: Sequence[ClosedTrade], account_id: str)
                                                   f"{at:%Y-%m-%d %H:%M} UTC, a broker-ledger report saw "
                                                   f"{then or 'more'} (restore closed_trades_*.jsonl from the backup)")
     if gone := [p for p in sorted(unrecorded - set(held)) if not _learned(conn, account_id, p)]:
-        return RecordGap(state="elsewhere", detail=f"{name}: {len(gone)} position(s) closed at the broker are in no "
-                                                   "record")
+        return RecordGap(state="elsewhere", broker=True, detail=f"{name}: {len(gone)} position(s) closed at the broker "
+                                                                "are in no record")
     if rows:
         return None
     if _learned(conn, account_id):
@@ -112,9 +113,10 @@ def record_gap(state_dir: str | Path, trades: Iterable[ClosedTrade], account_id:
                                              "missing from the record cannot be told")
 
 
-def lost_note(state_dir: str | Path, trades: Iterable[ClosedTrade]) -> str | None:
-    """For a report over every account: the accounts whose record lost trades, or whose ledger reports cannot be read.
-    None when there is none, and on a fresh install (no aux.db, or none of its tables yet)."""
+def _every_account(state_dir: str | Path, trades: Iterable[ClosedTrade]) -> list[str] | None:
+    """What is missing of each account a broker-ledger report names: a lost record, a broker close that no record holds,
+    ledger reports that cannot be read. Never an account that only explored or probed (its closes are in another ledger
+    by design). None when there is no aux.db, or none of its tables yet, to ask."""
     aux, rows = db_path(state_dir, "aux"), list(trades)
     if not aux.exists():
         return None
@@ -127,9 +129,14 @@ def lost_note(state_dir: str | Path, trades: Iterable[ClosedTrade]) -> str | Non
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return f"aux.db unreadable ({type(exc).__name__}): whether closed trades are missing cannot be told"
-    gaps = [g for a in ids if (g := record_gap(state_dir, rows, a)) is not None and g.state in ("lost", "unknown")]
-    return "; ".join(g.detail for g in gaps) or None
+        return [f"aux.db unreadable ({type(exc).__name__}): whether closed trades are missing cannot be told"]
+    return [g.detail for a in ids if (g := record_gap(state_dir, rows, a)) is not None
+            and (g.state in ("lost", "unknown") or g.broker)]
+
+
+def lost_note(state_dir: str | Path, trades: Iterable[ClosedTrade]) -> str | None:
+    """For a report over every account: what `_every_account` names; None when nothing is, and on a fresh install."""
+    return "; ".join(_every_account(state_dir, trades) or []) or None
 
 
 def record_errors(state_dir: str | Path, trades: Iterable[ClosedTrade], err: str | None) -> list[str]:
@@ -138,4 +145,17 @@ def record_errors(state_dir: str | Path, trades: Iterable[ClosedTrade], err: str
     return [e for e in (err, lost_note(state_dir, trades)) if e]
 
 
-__all__ = ["ABSENT", "RecordGap", "lost_note", "record_errors", "record_gap"]
+def evidence_gaps(state_dir: str | Path, trades: Iterable[ClosedTrade], err: str | None) -> list[str]:
+    """Why the closed-trade record cannot carry a decision that needs all of it (the phase gates and the stop rule;
+    finding GATE-LOST-RECORD): `record_errors`, and the state the reports leave silent, no aux.db (or none of its
+    tables) to ask on an install that has traded or recorded a gate. Empty: nothing is known to be missing, which
+    includes a fresh install. Only ever a reason to refuse: nothing reads this list as evidence."""
+    rows = list(trades)
+    gaps = _every_account(state_dir, rows)
+    if gaps is None:
+        used = rows or err or (Path(state_dir) / "phase_state.json").exists()
+        gaps = ["no broker-ledger record in aux.db: whether closed trades are missing cannot be told"] if used else []
+    return [*([err] if err else []), *gaps]
+
+
+__all__ = ["ABSENT", "RecordGap", "evidence_gaps", "lost_note", "record_errors", "record_gap"]

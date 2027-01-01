@@ -2325,11 +2325,12 @@ minimum days, trades per broker) must be signed off by you before the first pape
 that, never to pass a gate. The paper and live record is `state\closed_trades.jsonl`; until the engine writes it,
 the paper and live items read "not met".
 
-**`closed-trade record lost trades`** (health `stop_rule` or the broker reconciliation WARNs, dq_event `closed_trades_absent`):
+**`closed-trade record lost trades`** (health `stop_rule` FAILs, the broker reconciliation WARNs, dq_event `closed_trades_absent`):
 an account's `closed_trades_<account>.jsonl` holds fewer trades up to a day than the broker ledger counted that day. Take the file from
 the last backup that has the trades (`goldbot.ops.backup`, restored into an empty folder). With the engine stopped,
-append its lines to the file in `state`: a position that is in it twice is counted once. The
-warning clears only once the missing trades are back in the file; new closes never clear it.
+append its lines to the file in `state`: a position that is in it twice is counted once. It
+clears only once the missing trades are back in the file; new closes never clear it. Until then the paper and live
+gate items read from the record are not met.
 
 **Stop rule.** `gates` and the health check `stop_rule` also evaluate the design's stop rule: after 18 months of
 paper plus live, more than 500 pooled trades with the lower 90% confidence bound on expectancy still below zero, or
@@ -2337,6 +2338,9 @@ any single trade losing more than the weekly cap (5% of equity). A breach makes 
 `STOP RULE BREACHED`, which Telegram announces once. It **does not** halt, close or resize anything; the RiskGate's
 caps and kill switch keep working as before. The design says the project stops: send `/halt` (or press Halt on the
 dashboard) and review before doing anything else.
+`stop_rule` also FAILs with `cannot be judged, closed-trade record incomplete (...)` when the record lost trades, has an
+unreadable line, misses a close the broker ledger saw, or `aux.db` cannot be read: the trade that breaches the rule may
+be the missing one. That is not a breach: repair what the line names (above). Nothing is halted and exits keep running.
 
 **Real-money limits (ADR 0106, in code, `goldbot/risk/real_money.py`).** On every live account, and on any account
 whose terminal reports a real login, the RiskGate also applies the owner's limits beside the standing ones (the
@@ -2357,8 +2361,8 @@ Live trading is locked in two independent places, and **both** must agree:
 1. **The phase gate file** `C:\goldbot\state\phase_state.json` must list the gate `paper_to_tiny_live` in
    `gates_passed`. Without the file goldbot assumes `{"phase": 0, "gates_passed": []}`. Only
    `python -m goldbot.ops.run record-gate <gate> --evidence state\gate_report.json` writes this file (gates in
-   order, with a timestamp and the evidence file's hash): you record the gate yourself, and only when `gates` shows
-   it MET. Neither `gates` nor the health check ever records a gate. Do not create the file to "try live". The
+   order, with a timestamp and the evidence file's hash): you record the gate yourself, and the command
+   refuses one that `gates` shows NOT MET. `unlock-live` evaluates the paper gate again, so an old record is not enough. Neither `gates` nor the health check ever records a gate. Do not create the file to "try live". The
    only key the unlock reads is `gates_passed`; the gate report reads `gate_log` timestamps for the phase clocks.
    The recorded form is:
 

@@ -18,12 +18,12 @@ Status values:
 
 | Status | Rows |
 | --- | --- |
-| implemented | 372 |
+| implemented | 373 |
 | partial | 27 |
 | missing | 2 |
 | deviates | 20 |
 | in review | 27 |
-| **total** | **448** |
+| **total** | **449** |
 
 Fixed on this branch (failing test first, then the change): rows R6, D18 and X12 below.
 
@@ -249,6 +249,7 @@ Engine safety (failing test first, then the change): rows R7, R16, R17, R22, R23
 | R217 | Finding ENGINE-QUARANTINE-WARMSTART: after a crash between the two writes of `quarantine.move_rows` the engine's history reads (warm start, re-read, release reload) hold what the finished move would leave. Only the named copy goes; an honest later copy of the minute stays. No quarantine table names nothing; an unreadable one refuses entries (history_read, QuarantineReadError), keeps the bars for the exits and replaces the minutes that start loaded at the re-read that lifts it | implemented (2026-12-31, branch fix/quarantine-warmstart-1231) | goldbot/data/quarantine.py (quarantined_copies); goldbot/engine/history.py (_read_minutes, warm_start, _merge_read); goldbot/data/release.py; docs/RUNBOOK.md ("Entries refused history_read or history_short") | tests/test_engine_quarantine_warm_start.py |
 | R218 | The SSH tunnel from the brain to an MT5 box that is gone backs off (5 s for 10 minutes, then 2 minutes) and reaches a rebuilt box again with no manual step; a tunnel that is down or restart-looping has a health line, a fault unless its demo account is recorded as reclaimed | implemented (2026-12-31, branch fix/ops-loops-1231); the unit reaches a running brain only by the step in RUNBOOK 0.3g | goldbot/ops/linux/systemd/goldbot-bridge-tunnel.service; goldbot/ops/linux/systemd/goldbot-bridge-tunnel@.service; goldbot/ops/checks/tunnel.py; docs/RUNBOOK.md (0.3g) | tests/test_tunnel.py |
 | R219 | An engine that started wound down because the owner's real-money limits (ADR 0106) were missing FAILs health by name and alerts on Telegram (finding ADR0106-REAL-MONEY-MISMATCH-HEALTH) | implemented | goldbot/ops/services/engine.py (`wind_down_reason`), goldbot/engine/runner.py (state file key `wind_down`), goldbot/risk/supervisor.py `REAL_MONEY_MISMATCH`; goldbot/ops/checks/engine.py `check_real_money_mismatch` | tests/test_real_money_mismatch_health.py::test_an_engine_started_without_the_real_money_limits_fails_health_by_name_and_alerts; ::test_a_live_engine_with_its_limits_in_force_raises_nothing |
+| R220 | The phase gate reads not met while closed-trade evidence is lost, unreadable or unknown, or the broker ledger shows a close that no record holds; a stop-rule breach never eases because its trade is gone; a recording and a live unlock are refused while the gate is not met (finding GATE-LOST-RECORD) | implemented | goldbot/ops/closed_evidence.py `evidence_gaps`; goldbot/ops/gates_phase.py `_on_record`, `report_now`; goldbot/ops/checks/risk.py `check_stop_rule`; goldbot/ops/accounts.py `gate_unmet`, `record_gate`, `unlock_live` | tests/test_gate_lost_record.py::test_the_paper_and_live_gates_read_not_met_while_closed_trade_evidence_is_missing_or_unknown; ::test_a_stop_rule_breach_stays_a_fail_when_the_losing_trade_vanishes; ::test_a_gate_is_recorded_only_when_its_items_are_met; ::test_a_paper_gate_recorded_earlier_is_evaluated_again_before_a_live_unlock; ::test_an_account_that_only_explored_leaves_the_gates_and_the_stop_rule_as_they_were |
 
 Risk analytics (reporting tools, not design rows, so the counts are unchanged): `goldbot/research/ruin.py`
 (`run.py ruin`, playbook G-5) simulates R against the R9/R11/R13/R14 limits read from `config/settings.yaml`, applying

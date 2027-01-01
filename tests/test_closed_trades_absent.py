@@ -459,7 +459,7 @@ def _reports(d: Path) -> dict[str, str]:
 def test_every_report_names_a_lost_record_instead_of_an_empty_one(tmp_path):
     _reconciled(tmp_path, 3)
     out = _reports(tmp_path)
-    assert out["stop_rule"].startswith("warn: ")
+    assert out["stop_rule"].startswith("fail: ")                      # GATE-LOST-RECORD: a breach may be what is gone
     assert {k: "record lost" in v for k, v in out.items()} == dict.fromkeys(out, True)
 
 

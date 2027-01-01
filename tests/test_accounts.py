@@ -81,8 +81,9 @@ def test_the_committed_registry_holds_no_login_numbers():
     assert all(a.get("login") is None for a in raw["accounts"].values())
 
 
-def test_live_unlock_requires_gate_and_phrase(isolated, tmp_path):
+def test_live_unlock_requires_gate_and_phrase(isolated, tmp_path, monkeypatch):
     write_prereqs(tmp_path)
+    monkeypatch.setattr(acc_mod, "gate_unmet", lambda gate: [])     # met on the evidence: tests/test_gate_lost_record.py
     acc_mod.PHASE_FILE.write_text(json.dumps({"phase": 3, "gates_passed": ["backtest_to_paper", "paper_to_tiny_live"]}))
     assert not acc_mod.unlock_live("icm-live", "yes please", isolated)
     assert acc_mod.unlock_live("icm-live", "ENABLE LIVE icm-live", isolated)
