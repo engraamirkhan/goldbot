@@ -84,7 +84,7 @@ BRIDGE-BIND-10013, SRE-REBUILD-ALERT-GAPS and P9-RECLAIM-EXPECTED.
 | Any arm sends | TIER1-NON-USD-BOOKS (closed 2026-12-28); EVIDENCE-LATER-REFUTED before its evidence row is added |
 | A box-break arm sends | BXL-ORDERS-PRECONDITIONS, TWIN-PARITY, BXL-WINDOW-HOLE, LEDGER-EXPLORATION-CHECK |
 | An arm with a 1h or slower exit policy or trail sends | EXIT-FAULT-RETRY |
-| A Vantage arm sends | VANTAGE-10016 |
+| A Vantage arm, or an arm with a box-edge target, sends | TARGET-GUARD-QUOTE-AGE |
 | An account leaves probe-only | ADR0031-PROBE-FLIP-GATE, ADAPTIVE-WITHOUT-VOL-REFUSED |
 | A model scores orders | ENG-FEATURE-PARITY |
 

@@ -1380,7 +1380,7 @@ findings:
     # rebuild condition (cfo-ruling 2026-12-21); the provider disabled the vantage box (incident 2026-12-21), so no
     # vantage arm can send
     source: research-director ruling 2026-12-07 (stop distance against the quoted spread and the broker stops level)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2027-01-01, evidence: "docs/ops/note-2027-01-01-vantage-10016.md: a 0.21 USD target built on a quote about 6 s old cleared the 0.20 broker minimum by one cent, and the stored ticks show the ask below that target for nearly all of the 2 s before the send; the exact quote the broker judged is not proven. The guard gap is TARGET-GUARD-QUOTE-AGE"}}
 
   - id: DEPLOY-RULE4-DAILY-BREAK
     title: Rule 4 no longer false-FAILs gold-only accounts after an evening deploy (decisions gap in the pre-close / daily-break quiet window)
@@ -2063,4 +2063,12 @@ findings:
     severity: low
     due: 2027-02-26
     source: "security review 2026-12-31: the approval now records its plan before the bot writes who tapped, and a locked health_outages.db can hold that for several seconds; a crash in between leaves an approval without its audit row. The approval itself is written first and is not affected. Pass: the audit row comes first, or the plan is recorded off the event loop with a short timeout, with a test"
+    check: {fn: manual, params: {}}
+
+  - id: TARGET-GUARD-QUOTE-AGE
+    title: A target or stop too close for the age of its quote is refused before the send
+    owner: trading-safety-reviewer
+    severity: low
+    due: 2027-03-31
+    source: "cause note of VANTAGE-10016, 2027-01-01: target_below_min compares the distance with the broker minimum only, so a target one cent over it is sent on a quote several seconds old and can already be behind the market; the send recorded at 01:15:06.8 on 2026-12-07 used a bid last quoted 6.4 s earlier, and 47 percent of Vantage gold fills moved more than that target. Pass: the distance is checked again on a fresh quote at the send, refusal only, never an exit or a stop move, with a test. Before any arm with a box-edge target, or any Vantage arm, sends"
     check: {fn: manual, params: {}}
