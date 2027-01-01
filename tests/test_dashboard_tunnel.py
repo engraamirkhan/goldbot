@@ -6,8 +6,10 @@ import asyncio
 import http.server
 import json
 import re
+import socket
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -109,6 +111,40 @@ def test_an_address_without_a_connection_is_no_address():
                                   b'{"hostname": "x.trycloudflare.com\\n"}'])
 def test_anything_but_a_quick_tunnel_name_is_no_address(body):
     with _Cloudflared(body=body) as url:
+        assert A.read_address(url) is None
+
+
+@pytest.mark.parametrize("first", [b"", b"HTTP/1.0 200 OK\r\n\r\n"])
+def test_an_answer_that_drips_or_never_ends_cannot_hold_the_alerts(monkeypatch, first):
+    """A byte at a time, in the header or the body: each read is in time, so only a limit on the whole ends it."""
+    monkeypatch.setattr(A, "TIMEOUT_S", 0.5)
+    srv = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def drip() -> None:
+        con, _ = srv.accept()
+        with con:
+            try:
+                con.sendall(first)
+                while not stop.wait(0.05):
+                    con.sendall(b"x")
+            except OSError:
+                pass
+
+    t = threading.Thread(target=drip, daemon=True)
+    t.start()
+    try:
+        t0 = time.monotonic()
+        assert A.read_address(f"http://127.0.0.1:{srv.getsockname()[1]}") is None
+        assert time.monotonic() - t0 < 5
+    finally:
+        stop.set()
+        srv.close()
+        t.join(5)
+
+
+def test_an_oversized_answer_is_dropped():
+    with _Cloudflared(body=json.dumps({"hostname": HOST, "pad": "x" * (2 * A.MAX_BYTES)}).encode()) as url:
         assert A.read_address(url) is None
 
 

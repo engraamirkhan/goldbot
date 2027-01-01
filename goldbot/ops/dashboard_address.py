@@ -7,29 +7,52 @@ state/health_outages.db)."""
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import socket
+import time
 from pathlib import Path
-
-import requests
 
 from goldbot.ops import health_store
 
 METRICS = "http://127.0.0.1:20251"            # the unit's --metrics; its own port, so another tunnel can run beside it
-TIMEOUT_S = 2.0
+TIMEOUT_S = 2.0                               # for both questions together
+MAX_BYTES = 65_536
 NAME = re.compile(r"[a-z0-9-]{1,63}\.trycloudflare\.com")
 TABLE = "dashboard_told"
 _DDL = f"CREATE TABLE IF NOT EXISTS {TABLE} (id INTEGER PRIMARY KEY, sha TEXT NOT NULL, told_utc TEXT NOT NULL)"
 
 
-def read_address(metrics: str = METRICS) -> str | None:
-    """The address of a tunnel that is connected now, else None (not running, no connection, no readable answer)."""
-    try:
-        with requests.Session() as s:
-            s.trust_env = False                                        # a local port, never through a proxy
-            if s.get(f"{metrics}/ready", timeout=TIMEOUT_S).status_code != 200:
+def _get(metrics: str, path: str, deadline: float) -> bytes | None:
+    """The body of a 200 answer that is complete by `deadline` (monotonic) and under MAX_BYTES, else None. A plain
+    socket: an HTTP client's timeout is per read, so an answer that drips would hold the caller for ever."""
+    host, port = metrics.removeprefix("http://").split(":")
+    got = b""
+    with socket.create_connection((host, int(port)), timeout=max(0.01, deadline - time.monotonic())) as s:
+        s.sendall(f"GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())     # 1.0: no chunks, closed when done
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or len(got) > MAX_BYTES:
                 return None
-            body = s.get(f"{metrics}/quicktunnel", timeout=TIMEOUT_S).json()
-    except (requests.RequestException, ValueError):
+            s.settimeout(left)
+            part = s.recv(4096)
+            if not part:
+                break
+            got += part
+    head, _, body = got.partition(b"\r\n\r\n")
+    status = head.split(b"\r\n", 1)[0].split()
+    return body if len(status) > 1 and status[1] == b"200" else None
+
+
+def read_address(metrics: str = METRICS) -> str | None:
+    """The address of a tunnel that is connected now, else None (not running, no connection, no readable answer).
+    Returns within TIMEOUT_S in all: the alert and approval messages wait for it."""
+    deadline = time.monotonic() + TIMEOUT_S
+    try:
+        if _get(metrics, "/ready", deadline) is None:
+            return None
+        body = json.loads(_get(metrics, "/quicktunnel", deadline) or b"null")
+    except (OSError, ValueError):
         return None
     name = body.get("hostname") if isinstance(body, dict) else None
     return f"https://{name}" if isinstance(name, str) and NAME.fullmatch(name) else None
