@@ -436,8 +436,8 @@
   ],
   [
    "stop_rule",
-   "ok",
-   "6 pooled trades (needs > 500), 0.0 of 18.0 months, lower 90% bound 0.00000, worst single loss -0.10% (weekly cap 5.0%); 6 gross row(s) charged an imputed cost of 0.00000 in return (~$0.00); 6 could not be priced (no price or entry time)"
+   "fail",
+   "cannot be judged, closed-trade record incomplete (icm-b: trades in the record but no broker-ledger report ever counted them: whether others are missing cannot be told (the nightly broker_ledger job writes one); icm-demo: trades in the record but no broker-ledger report ever counted them: whether others are missing cannot be told (the nightly broker_ledger job writes one)); on the trades left: 6 pooled trades (needs > 500), 0.0 of 18.0 months, lower 90% bound 0.00000, worst single loss -0.10% (weekly cap 5.0%); 6 gross row(s) charged an imputed cost of 0.00000 in return (~$0.00); 6 could not be"
   ],
   [
    "phase_gates",

@@ -2343,11 +2343,12 @@ minimum days, trades per broker) must be signed off by you before the first pape
 that, never to pass a gate. The paper and live record is `state\closed_trades.jsonl`; until the engine writes it,
 the paper and live items read "not met".
 
-**`closed-trade record lost trades`** (health `stop_rule` or the broker reconciliation WARNs, dq_event `closed_trades_absent`):
+**`closed-trade record lost trades`** (health `stop_rule` FAILs, the broker reconciliation WARNs, dq_event `closed_trades_absent`):
 an account's `closed_trades_<account>.jsonl` holds fewer trades up to a day than the broker ledger counted that day. Take the file from
 the last backup that has the trades (`goldbot.ops.backup`, restored into an empty folder). With the engine stopped,
-append its lines to the file in `state`: a position that is in it twice is counted once. The
-warning clears only once the missing trades are back in the file; new closes never clear it.
+append its lines to the file in `state`: a position that is in it twice is counted once. It
+clears only once the missing trades are back in the file; new closes never clear it. Until then the paper and live
+gate items read from the record are not met.
 
 **Stop rule.** `gates` and the health check `stop_rule` also evaluate the design's stop rule: after 18 months of
 paper plus live, more than 500 pooled trades with the lower 90% confidence bound on expectancy still below zero, or
@@ -2355,6 +2356,10 @@ any single trade losing more than the weekly cap (5% of equity). A breach makes 
 `STOP RULE BREACHED`, which Telegram announces once. It **does not** halt, close or resize anything; the RiskGate's
 caps and kill switch keep working as before. The design says the project stops: send `/halt` (or press Halt on the
 dashboard) and review before doing anything else.
+`stop_rule` also FAILs with `cannot be judged, closed-trade record incomplete (...)` when the record lost trades, has an
+unreadable line, misses a close the broker ledger saw, belongs to an account no broker-ledger report ever counted (an
+`aux.db` lost and made again, or a first trade before the next nightly `broker_ledger`), or `aux.db` cannot be read: the trade that breaches the rule may
+be the missing one. That is not a breach: repair what the line names (above). Nothing is halted and exits keep running.
 
 **Real-money limits (ADR 0106, in code, `goldbot/risk/real_money.py`).** On every live account, and on any account
 whose terminal reports a real login, the RiskGate also applies the owner's limits beside the standing ones (the
@@ -2362,8 +2367,8 @@ stricter wins): 1 % a trade with its round trip, the rest of the day's 2 % per e
 once two account reads reach 2 % (kept across restarts, cleared at 00:00 UTC), a halt at 15 % at the latest (12 %
 first), and each order within 1 % of the instrument's reference daily volume (`config/data/adv_reference.yaml`; a
 missing or stale figure refuses every real-money entry, `rm_volume_unknown`). An engine that starts on such an
-account without them forces them on and winds down (entries refused, exits run): read the journal line and fix the
-config before restarting.
+account without them forces them on and winds down (entries refused, exits run): health
+FAILs as `real_money_mismatch:<account>` with the reason and Telegram says so; fix the config before restarting.
 
 **Withdraw from a real-money account only when it is flat, then re-arm.** A withdrawal on real money never lowers the
 day, week or high-water marks (ADR 0042), so 2 % of the balance latches the day, 8 % sizes down, 12 % is a confirmed
@@ -2375,8 +2380,8 @@ Live trading is locked in two independent places, and **both** must agree:
 1. **The phase gate file** `C:\goldbot\state\phase_state.json` must list the gate `paper_to_tiny_live` in
    `gates_passed`. Without the file goldbot assumes `{"phase": 0, "gates_passed": []}`. Only
    `python -m goldbot.ops.run record-gate <gate> --evidence state\gate_report.json` writes this file (gates in
-   order, with a timestamp and the evidence file's hash): you record the gate yourself, and only when `gates` shows
-   it MET. Neither `gates` nor the health check ever records a gate. Do not create the file to "try live". The
+   order, with a timestamp and the evidence file's hash): you record the gate yourself, and the command
+   refuses one that `gates` shows NOT MET. `unlock-live` evaluates the paper gate again, so an old record is not enough. Neither `gates` nor the health check ever records a gate. Do not create the file to "try live". The
    only key the unlock reads is `gates_passed`; the gate report reads `gate_log` timestamps for the phase clocks.
    The recorded form is:
 
@@ -2957,6 +2962,13 @@ the posterior age is not judged.
 Never FAIL (deploy-watch note): `dp_serving` and `rl_chain` read ok, or are absent, while DP and RL are off on
 purpose. A deploy that turns either one to WARN is reported as `deployed_degraded` with its name. Read the line
 before acting: it is not a reason to roll back. Tests: tests/test_rl_chain_health.py.
+
+### A scheduled job that runs but produces nothing (`job:<name>` WARN "produced nothing since ...")
+The job finishes without an error and gave no output for its stated days (`goldbot/ops/job_output.py` RULES: 3 for a
+daily job, 5 for a weekday one, 14 for a weekly one). Output is what is new: the last day's ticks or headlines, a newer last bar, never stored history. The line quotes what the job answered: fix that cause, then re-run the job (below)
+or wait for its next slot; the first run with output clears it. A line that says `idle: <why>` is a job with
+legitimately nothing to do (switched off, no broker box, market closed, empty queue) and needs nothing. Nothing here
+trades or blocks an entry or an exit.
 
 ### Re-running a scheduled job (`run-job`, `job:<name>` failed)
 

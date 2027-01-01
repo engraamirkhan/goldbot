@@ -11,6 +11,7 @@ import pandas as pd
 
 from goldbot.base import SkewSummary, load_record, load_record_json
 from goldbot.data.timeutil import heartbeat_problem
+from goldbot.ops import job_output
 from goldbot.ops.checks._base import (
     HEALTH_CLOCK_AHEAD_S,
     HEARTBEAT_SERVICES,
@@ -62,7 +63,8 @@ def _running(job: dict[str, Any]) -> pd.Timestamp | None:
 
 @register_check("global", block=BLOCK_SCHEDULER, pos=10)
 def check_scheduler(ctx: HealthContext) -> list[Check]:
-    """One heartbeat check plus one check per configured job. Reads the heartbeat row in aux.db (state store step 3),
+    """One heartbeat check plus one check per configured job, which WARNs too when the job ran but produced nothing for
+    its stated days (goldbot/ops/job_output.py, finding JOB-PRODUCES-NOTHING) and names why it is idle. Reads the heartbeat row in aux.db (state store step 3),
     which a failed scheduler.json export cannot leave stale; the file only when aux.db has no heartbeat yet."""
     from goldbot.db.bookkeeping import scheduler_status
     f = ctx.state_dir / "scheduler.json"
@@ -92,6 +94,8 @@ def check_scheduler(ctx: HealthContext) -> list[Check]:
         out.append(Check(name="scheduler:lock", status="warn",
                          reason=f"{', '.join(unlocked)} ran without its lock (state/.job-*.lock not takeable): "
                                 "run-job could run it at the same time; check state/ ownership and permissions"))
+    from goldbot.ops.checks.reclaim import reclaimed_accounts
+    gone = reclaimed_accounts(ctx)
     expected = list(type(ctx.settings.scheduler).model_fields) if ctx.settings is not None else []
     for name in sorted(set(expected) | set(jobs)):
         cname = f"job:{name}"
@@ -128,6 +132,10 @@ def check_scheduler(ctx: HealthContext) -> list[Check]:
             parts.append(f"ok, last ran {pd.Timestamp(last):%Y-%m-%d %H:%M}" if last else "waiting for its first slot")
             if nxt:
                 parts.append(f"next {pd.Timestamp(nxt):%Y-%m-%d %H:%M}")
+        if j.get("last_ok") is not False and (said := job_output.line(name, jobs, ctx.now, gone)) is not None:
+            if said[0]:
+                statuses.append("warn")
+            parts.append(said[1])
         out.append(Check(name=cname, status=_worst(statuses), reason="; ".join(parts)))
     return out
 

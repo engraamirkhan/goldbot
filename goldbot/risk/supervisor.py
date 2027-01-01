@@ -126,6 +126,12 @@ def engine_fault(e: dict) -> str | None:
 STARTUP_KEEP = ("open_lots", "open_notional", "equity", "day_start_equity", "week_start_equity", "balance_closed_hwm")
 
 
+# why an engine runs wound down (entries refused, exits run), as engine_<account>.json's `wind_down` starts: written by
+# ops/services/engine.py, read by health (finding ADR0106-REAL-MONEY-MISMATCH-HEALTH)
+REAL_MONEY_MISMATCH = "real_money_mismatch"      # the owner's real-money limits (ADR 0106) were missing at the start
+WIND_DOWN_DISABLED = "account_disabled"          # accounts.yaml `enabled: false` with its own positions open
+
+
 def write_startup_error(state_dir: str | Path, account_id: str, why: str, *, dq_checks: list[str],
                         currency: str | None = None, probe_only: bool = False) -> None:
     """engine_<account>.json for an engine start that failed (a refused terminal account, an unreadable positions read):

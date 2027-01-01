@@ -1395,13 +1395,29 @@ def phase_state() -> dict:
     return json.loads(PHASE_FILE.read_text()) if PHASE_FILE.exists() else {"phase": 0, "gates_passed": []}
 
 
+def gate_unmet(gate: str) -> list[str]:
+    """Why `gate` is not met on the evidence of this install now (the required items `run.py gates` prints as not met);
+    empty when it is met. Anything that stops the evaluation is itself a reason (fail closed)."""
+    try:
+        import pandas as pd
+
+        from goldbot.config import load_settings
+        from goldbot.ops.gates_phase import report_now
+        rep = report_now(PHASE_FILE.parent, load_settings(), pd.Timestamp.now(tz="UTC"))
+        status = next(g for g in rep.gates if g.gate == gate)
+        if status.met:
+            return []
+        return [f"{i.name} ({i.evidence})" for i in status.items if i.required and not i.met] + rep.errors
+    except Exception as exc:              # noqa: BLE001 - never record or unlock on a fault of the evaluation itself
+        return [f"the gate cannot be evaluated ({type(exc).__name__})"]
+
+
 def record_gate(gate: str, evidence: str, path: Path | None = None) -> dict:
     """Record a passed roadmap gate in phase_state.json (atomically): appended to `gates_passed`, with a timestamp and
     the evidence (a file path is recorded with its sha256) in `gate_log`. Refuses unknown names, a gate recorded twice
-    and a gate whose predecessor has not passed. Raises ValueError on refusal.
-
-    Recording only: it does not check the thresholds (`run.py gates`, goldbot/ops/gates_phase.py, shows whether the
-    evidence meets them) and it never enables a live account; that still needs `unlock_live` and the typed phrase."""
+    and a gate whose predecessor has not passed, and a gate that `run.py gates` shows not met (`gate_unmet`; finding
+    GATE-LOST-RECORD). Raises ValueError on refusal. It never enables a live account; that still needs `unlock_live`
+    and the typed phrase."""
     path = path or PHASE_FILE
     if gate not in GATES:
         raise ValueError(f"unknown gate {gate!r}; known: {', '.join(GATES)}")
@@ -1414,6 +1430,8 @@ def record_gate(gate: str, evidence: str, path: Path | None = None) -> dict:
     i = GATES.index(gate)
     if i > 0 and GATES[i - 1] not in passed:
         raise ValueError(f"gate {GATES[i - 1]} must be recorded before {gate}")
+    if unmet := gate_unmet(gate):
+        raise ValueError(f"gate {gate} is not met on the evidence (run.py gates): " + "; ".join(unmet))
     ev: dict[str, str] = {"text": evidence}
     f = Path(evidence)
     if f.is_file():
@@ -1456,7 +1474,8 @@ def _live_blockers() -> list[str]:
 def unlock_live(account_id: str, confirmation: str, path: Path | None = None) -> bool:
     """Enable a live account only after the paper->tiny-live gate has passed and with a typed phrase. An observe_only
     account is never unlocked (ADR 0063): it trades only after a qualified family, a reviewed change of its kind,
-    the owner's unlock and the phase gate. Refused too while a finding tagged `blocks_live` in config/findings.yaml is
+    the owner's unlock and the phase gate. The gate is evaluated again here, so one recorded on evidence that is since
+    lost, or before the evidence was checked, unlocks nothing. Refused too while a finding tagged `blocks_live` in config/findings.yaml is
     not closed, or when that cannot be read."""
     try:
         loaded = load_accounts(path)
@@ -1473,6 +1492,10 @@ def unlock_live(account_id: str, confirmation: str, path: Path | None = None) ->
     st = phase_state()
     if "paper_to_tiny_live" not in st.get("gates_passed", []):
         print("refused: the paper -> tiny-live gate has not passed (state/phase_state.json)")
+        return False
+    if unmet := gate_unmet("paper_to_tiny_live"):
+        print("refused: the paper -> tiny-live gate is recorded but not met on the evidence now (run.py gates): "
+              + "; ".join(unmet))
         return False
     if blockers := _live_blockers():
         print("refused: open prerequisites of a live unlock (config/findings.yaml): " + "; ".join(blockers))

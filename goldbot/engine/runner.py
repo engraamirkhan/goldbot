@@ -255,8 +255,8 @@ class EngineConfig(shadow_scoring.ModelScoringConfig):     # shadow_score, model
     probe_only: bool = False             # ADR 0037 amendment 4: a dedicated probe account; non-probe entries refused
     wind_down: bool = False              # accounts.yaml enabled: false with own positions open: entries refused, exits run
     tick_flush_s: int = 60               # market seconds between tick-log flushes
-    # production: block entries on the supervisor's halt (or a missing/stale heartbeat) and on the owner's halt
-    halt_checks: bool = False
+    wind_down_reason: str | None = None  # why, published in the state file (supervisor.REAL_MONEY_MISMATCH, ...)
+    halt_checks: bool = False   # production: block entries on the supervisor's halt (or a missing/stale heartbeat) and on the owner's halt
     # production: block entries around tier-1 events from the archived calendar (store table calendar_events)
     news_blackout: bool = False
     # demo-limits ADR (owner 2026-11-02): the Friday cut closes every position of this engine, winners too (censored),
@@ -2816,7 +2816,7 @@ class Engine:
             "account": self.cfg.account_id, "broker": self.cfg.broker_name, "mode": self.cfg.mode, "ts": time.time(),
             # the deposit currency: the supervisor refuses to combine engines in different currencies (BACKLOG 28, A8)
             "currency": self._account_currency() or None,
-            "probe_only": self.cfg.probe_only,      # ADR 0037 amendment 4: out of the supervisor's combined limits
+            "wind_down": self.cfg.wind_down_reason, "probe_only": self.cfg.probe_only,      # probe_only: ADR 0037 amendment 4: out of the supervisor's combined limits
             # BACKLOG 29: the effective daily loss limit (account currency) and what is left of it today
             **daily_allowance(self.gate, self.state),
             # this account's absolute limit (accounts.yaml): the supervisor applies the smallest published one

@@ -1,0 +1,5 @@
+id: R221
+requirement: "A job result says whether it produced anything, and health WARNs after a stated number of days without output, with a list of jobs allowed to be idle and why (finding JOB-PRODUCES-NOTHING)"
+status: implemented
+code: "goldbot/ops/job_output.py (`RULES`, `judge`, `line`); goldbot/ops/scheduler.py `JobState.output`; goldbot/ops/checks/services.py `check_scheduler`"
+test: "tests/test_job_output.py::test_a_job_that_runs_ok_and_produces_nothing_warns_after_its_declared_days_and_recovers_on_output; ::test_every_scheduled_job_says_what_its_output_is_and_no_rule_outlives_its_job; ::test_forty_nights_like_the_brains_of_2027_01_01_raise_no_warning_and_every_idle_job_says_why; ::test_two_slots_that_both_find_the_market_open_excuse_each_other_no_longer"

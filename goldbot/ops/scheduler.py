@@ -18,6 +18,9 @@ Rules that make it safe to restart at any time:
 * a learning job's result carries its output-contract mark (goldbot/ops/learning_contract.py, plan 2026-12-11): a
   run that produced nothing is recorded ok (it did not error) and its mark says WARN, or FAIL on the third in a row.
   The mark is bookkeeping: an error while judging keeps the plain result and the run ok (trading-safety review LOW 3);
+* every run also leaves a mark beside its result (JobState.output, goldbot/ops/job_output.py): produced, idle with the
+  reason, or nothing. Health WARNs on `job:<name>` after the job's stated days without output; a run is never failed
+  by its mark;
 * `run-job` (CTO red-team 2026-11-30 item 2, goldbot/ops/run_job.py) runs one job by name for one slot from another
   process, through the same run record (`_execute`): "a failed retrain is recovered the same day", not 7 days later.
   The two never run one job at once: each run takes the job's flock (state/.job-<lock>.lock; jobs sharing one
@@ -62,7 +65,7 @@ from goldbot.db.bookkeeping import (
     table_empty,
 )
 from goldbot.db.import_state import ImportSpec
-from goldbot.ops import learning_contract
+from goldbot.ops import job_output, learning_contract
 
 log = logging.getLogger("goldbot.scheduler")
 
@@ -148,6 +151,7 @@ class JobState(Record):
     last_ok: bool | None = None
     last_error: str | None = None
     last_result: dict[str, Any] | None = None
+    output: job_output.OutputMark | None = None   # what the last successful run produced; None: before the marks
     last_skipped: UtcTimestamp | None = None
     runs: int = 0
     failures: int = 0
@@ -381,6 +385,10 @@ class Scheduler:
             st.last_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=5)}"[-4000:]
             log.exception("job %s failed", job.name)
         else:
+            try:
+                st.output = job_output.judge(job.name, result, st.output, self.clock(), slot)
+            except Exception:   # noqa: BLE001 - bookkeeping: the run is recorded as finished, with its earlier mark
+                log.exception("job %s: output mark not recorded", job.name)
             # a learning job's result carries its output-contract mark (goldbot/ops/learning_contract.py): "a result
             # that publishes 0 / writes 0 rows / changes 0 weights, or has any not_started, is WARN"; judged apart
             # from the run, so a mark that cannot be made never records a successful run as failed
