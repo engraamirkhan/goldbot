@@ -161,11 +161,15 @@ def test_each_address_is_told_once_and_only_its_hash_is_stored(tmp_path):
 
 
 class _Sender:
-    def __init__(self, fail: int = 0) -> None:
+    def __init__(self, fail: int = 0, blocked: tuple[int, ...] = ()) -> None:
+        self.blocked, self.tries = blocked, 0
         self.sent: list[tuple[int, str, dict[str, Any]]] = []
         self.fail = fail
 
     async def send_message(self, uid: int, text: str, **kw: Any) -> None:
+        self.tries += 1
+        if uid in self.blocked:
+            raise RuntimeError("Forbidden: bot was blocked by the user")
         if self.fail:
             self.fail -= 1
             raise RuntimeError("telegram is down")
@@ -177,9 +181,10 @@ def _enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(botmod, "enabled_here", lambda: True)
 
 
-def _bot(tmp_path: Path, sender: _Sender) -> botmod.TelegramBot:
+def _bot(tmp_path: Path, sender: _Sender, owners: tuple[int, ...] = (7,)) -> botmod.TelegramBot:
     b = object.__new__(botmod.TelegramBot)
-    b.owner_ids, b.state_dir, b.app, b._address_sent = {7}, str(tmp_path), SimpleNamespace(bot=sender), None
+    b.owner_ids, b.state_dir, b.app = set(owners), str(tmp_path), SimpleNamespace(bot=sender)
+    b._address, b._address_left, b._address_tries = None, set(), 0
     return b
 
 
@@ -228,6 +233,68 @@ def test_nothing_on_that_port_is_believed_while_the_unit_is_disabled(tmp_path, m
     assert s.sent == [] and not A.told(tmp_path, f"https://{HOST}")
 
 
+def test_a_restart_does_not_send_the_same_address_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    first, second = _Sender(), _Sender()
+    asyncio.run(_bot(tmp_path, first)._address_pass())
+    asyncio.run(_bot(tmp_path, second)._address_pass())
+    assert len(first.sent) == 1 and second.sent == []
+
+
+@pytest.mark.parametrize("blocked", [7, 8])
+def test_a_user_who_blocked_the_bot_does_not_make_the_other_get_it_every_minute(tmp_path, monkeypatch, blocked):
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    s = _Sender(blocked=(blocked,))
+    b = _bot(tmp_path, s, owners=(7, 8))
+    for _ in range(30):
+        asyncio.run(b._address_pass())
+    assert [uid for uid, _, _ in s.sent] == [15 - blocked] and A.told(tmp_path, f"https://{HOST}")
+    assert s.tries == 1 + botmod.ADDRESS_TRIES                       # the blocked one is not tried for ever
+
+
+def test_a_user_missed_once_gets_it_on_the_next_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    s = _Sender(fail=1)
+    b = _bot(tmp_path, s, owners=(7, 8))
+    for _ in range(3):
+        asyncio.run(b._address_pass())
+    assert sorted(uid for uid, _, _ in s.sent) == [7, 8]
+
+
+def test_an_address_that_reached_nobody_is_not_recorded_and_is_tried_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    s = _Sender(blocked=(7, 8))
+    b = _bot(tmp_path, s, owners=(7, 8))
+    for _ in range(30):
+        asyncio.run(b._address_pass())
+    assert s.tries == 60 and not A.told(tmp_path, f"https://{HOST}")
+    s.blocked = ()
+    asyncio.run(b._address_pass())
+    assert len(s.sent) == 2 and A.told(tmp_path, f"https://{HOST}")
+
+
+def test_the_pump_asks_for_the_address(tmp_path, monkeypatch):
+    b = _bot(tmp_path, _Sender())
+    b.poll_s, b.outbox, b.deploy = 0.01, object(), None  # type: ignore[assignment]
+    asked: list[int] = []
+
+    async def nothing(*a: object) -> None:
+        pass
+
+    async def address() -> None:
+        asked.append(1)
+    for name in ("_outbox_pass", "_automode_pass", "_digest_pass", "_limits_pass"):
+        monkeypatch.setattr(b, name, nothing)
+    monkeypatch.setattr(b, "_start_health_pass", lambda: None)
+    monkeypatch.setattr(b, "_address_pass", address)
+
+    async def go() -> None:
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(b._pump(), 0.3)
+    asyncio.run(go())
+    assert asked
+
+
 def test_no_tunnel_no_message(tmp_path, monkeypatch):
     monkeypatch.setattr(botmod, "read_address", lambda: None)
     s = _Sender()
@@ -270,6 +337,13 @@ def test_only_a_host_with_the_unit_enabled_has_the_line(tmp_path):
     wants.mkdir()
     (wants / UNIT.name).symlink_to("/etc/systemd/system/" + UNIT.name)        # its target need not exist here
     assert D.enabled_here(tmp_path)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_health_run_asks_the_tunnel_where_its_unit_is_enabled(tmp_path, monkeypatch, on):
+    monkeypatch.setattr(health, "enabled_here", lambda: on)
+    ctx = health.HealthContext.from_runtime(tmp_path)
+    assert ctx.address_reader is (A.read_address if on else None)
 
 
 # ------------------------------------------------------------------------------------------------ the API

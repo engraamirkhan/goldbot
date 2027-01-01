@@ -54,6 +54,7 @@ DEPLOY_EVERY_S = 600             # new version on main with CI passed -> offered
 AUTOMODE_EVERY_S = 900           # auto-mode evidence (A10): offered once per mode epoch when it holds
 LIMITS_EVERY_S = 30              # risk-limit change FYI (goldbot/telegram/limits_notices.py)
 ADDRESS_EVERY_S = 60             # a new public dashboard address (goldbot/ops/dashboard_address.py)
+ADDRESS_TRIES = 10               # for a user not reached with it while another one was (he may have blocked the bot)
 DIGEST_EVERY_S = 60              # morning report due check (telegram.digest_at; once a day, late <= 6 h; Sunday: weekly)
 HEALTH_EVERY_S = 60               # health checks + alert dedupe: a silent service is reported within ~6 min (S5)
 HEALTH_SLOW_S = 20.0              # a health pass longer than this logs a warning (it held the pump ~50 s, 2026-11-10)
@@ -195,7 +196,9 @@ class TelegramBot:  # pragma: no cover - needs network + token
             self.app.add_handler(CommandHandler(c, self._on_command))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._on_text))
         self._pending_prompt: asyncio.Future | None = None
-        self._address_sent: str | None = None                   # the dashboard address this process sent last
+        self._address: str | None = None                        # the dashboard address this process saw last,
+        self._address_left: set[int] = set()                    # who was not reached with it yet,
+        self._address_tries = 0                                 # and how often they were tried
         self._health_task: asyncio.Task[None] | None = None     # the running health pass, at most one (_pump)
         self._pump_task: asyncio.Task[None] | None = None       # cancelled in post_shutdown, never left pending
         accounts.register_prompter(self.prompt_sync)
@@ -363,17 +366,28 @@ class TelegramBot:  # pragma: no cover - needs network + token
     async def _address_pass(self) -> None:
         """Send the owner the dashboard's public address when it is one he has not been told (each start of the tunnel
         gets a new one; goldbot/ops/dashboard_address.py). No link preview: Telegram's servers would open the page. The
-        address never reaches the log."""
+        address never reaches the log. Each user gets it once: one who cannot be reached is tried ADDRESS_TRIES times once
+        another has it, and for as long as nobody has; it is recorded as told only when somebody has it."""
         try:
             # not enabled: whatever answers on that port is not our tunnel, and its link must not reach the owner
             address = await asyncio.to_thread(read_address) if enabled_here() else None
-            if address is None or await asyncio.to_thread(told, self.state_dir, address):
+            if address is None:
                 return
-            if address != self._address_sent:       # sent, but not recorded (a full disk): record again, never send again
-                for uid in self.owner_ids:
-                    await self.app.bot.send_message(uid, address_message(address), disable_web_page_preview=True)
-                self._address_sent = address
-            await asyncio.to_thread(record_told, self.state_dir, address)   # only after delivery: retried next pass
+            known = await asyncio.to_thread(told, self.state_dir, address)
+            if address != self._address:
+                self._address, self._address_left, self._address_tries = address, set() if known else set(self.owner_ids), 0
+            if self._address_left == self.owner_ids:
+                self._address_tries = 0                 # nobody has it: never give up
+            if self._address_tries < ADDRESS_TRIES:
+                self._address_tries += 1
+                for uid in sorted(self._address_left):
+                    try:
+                        await self.app.bot.send_message(uid, address_message(address), disable_web_page_preview=True)
+                        self._address_left.discard(uid)
+                    except Exception as exc:    # noqa: BLE001 - one user must not stop the other's message
+                        log.error("address pass: not sent to one user: %s", type(exc).__name__)
+            if not known and self.owner_ids - self._address_left:       # a failed record is tried again, never re-sent
+                await asyncio.to_thread(record_told, self.state_dir, address)
         except Exception as exc:                # noqa: BLE001 - the type only: a traceback could carry the address
             log.error("address pass: %s", type(exc).__name__)
 
