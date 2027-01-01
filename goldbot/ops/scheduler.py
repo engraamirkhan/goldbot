@@ -385,7 +385,10 @@ class Scheduler:
             st.last_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=5)}"[-4000:]
             log.exception("job %s failed", job.name)
         else:
-            st.output = job_output.judge(job.name, result, st.output, self.clock(), slot)
+            try:
+                st.output = job_output.judge(job.name, result, st.output, self.clock(), slot)
+            except Exception:   # noqa: BLE001 - bookkeeping: the run is recorded as finished, with its earlier mark
+                log.exception("job %s: output mark not recorded", job.name)
             # a learning job's result carries its output-contract mark (goldbot/ops/learning_contract.py): "a result
             # that publishes 0 / writes 0 rows / changes 0 weights, or has any not_started, is WARN"; judged apart
             # from the run, so a mark that cannot be made never records a successful run as failed

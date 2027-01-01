@@ -12,11 +12,14 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   explored are unchanged. `record-gate` now refuses a gate that `gates` shows not met, and `unlock-live` evaluates the
   paper gate again. Exits, engines and the RiskGate are untouched. Note: `gates` passes no reference daily volume to
   `as_if_real_money`, so the paper gate cannot be met, or recorded, until that is wired.
-- A scheduled job that runs OK but produces nothing no longer reads OK (finding JOB-PRODUCES-NOTHING). Each run leaves a
-  mark beside its result (`JobState.output`): produced, idle with the reason, or nothing. Health WARNs on `job:<name>` after
-  the job's stated days without output (3 daily, 5 weekday, 14 weekly; `goldbot/ops/job_output.py` RULES). Idle is a
-  reviewed list (switched off, reclaimed box, closed market, empty queue); any other skip reason counts as nothing. A new
-  job without a rule fails the unit suite. Marks start at the first run after the deploy, so days count from there.
+- A scheduled job that runs OK but produces nothing no longer reads OK (finding JOB-PRODUCES-NOTHING). Each run leaves
+  a mark beside its result (`JobState.output`): produced, idle with the reason, or nothing. Health WARNs on
+  `job:<name>` after the job's stated days without output (3 daily, 5 weekday, 14 weekly; `goldbot/ops/job_output.py`
+  RULES). Idle is a reviewed list (switched off, reclaimed box, closed market, empty queue); any other skip reason
+  counts as nothing. A new job without a rule fails the unit suite. Output is judged on what is new (headlines and
+  ticks of the last day, a newer last bar), not on stored history; an idle run with nothing left to do ends the
+  stretch, a closed market or missing box keeps it. Marks start at the first run after the deploy, so days count from
+  there.
 - A live engine that starts without the owner's real-money limits (ADR 0106) now FAILs health by name
   (`real_money_mismatch:<account>`, alerted on Telegram). The engine already forced the limits on and wound down; it
   now also writes why in its state file (`wind_down`), which health reads. No live engine exists, so nothing shows today.

@@ -3,19 +3,27 @@ of days without output, with a list of jobs allowed to be idle and why" (goldbot
 results the brain's scheduler recorded on 2026-12-31 and 2027-01-01, with every MT5 box reclaimed."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
 
-from goldbot.config import ROOT
+from goldbot.config import ROOT, load_settings
+from goldbot.data import broker_capture as BC
+from goldbot.data.store import Store
+from goldbot.db import Database
 from goldbot.ops import job_output as JO
 from goldbot.ops import reclaim
 from goldbot.ops.checks.services import check_scheduler
 from goldbot.ops.health import AccountRef, Check
-from goldbot.ops.jobs import JOBS, RECLAIMED_SKIP
+from goldbot.ops.jobs import JOBS, RECLAIMED_SKIP, JobContext
 from goldbot.ops.scheduler import JobState, Schedule, Scheduler
+from goldbot.research.model_registry import ModelRegistry
+from goldbot.research.population import Population
+from goldbot.research.registry import TrialRegistry
+from tests.test_broker_ledger import ACC
 from tests.test_health import make_ctx
 
 T = pd.Timestamp("2026-12-14 23:20", tz="UTC")           # a Monday
@@ -30,8 +38,8 @@ BRAIN: dict[str, tuple[dict[str, Any], str, str]] = {
     "broker_m1_copy": ({"rows": 19214, "months": ["2026-12"], "capture_ok": False,
                         "capture": "icm-demo 2026-12-31: 0 of 1380 broker minutes (< 60%: capture missed)"},
                        "nothing", "0 of 1380 broker minutes"),
-    "calendar_archive": ({"events": 38}, "produced", ""),
-    "calendar_archive_sunday": ({"events": 37}, "produced", ""),
+    "calendar_archive": ({"events": 38, "events_current": 9}, "produced", ""),
+    "calendar_archive_sunday": ({"events": 37, "events_current": 37}, "produced", ""),
     "cost_refresh_check": ({"window": {}, "v3": {"version": "a", "not_applicable": "not applicable, no kept consumer"},
                             "v1": {"version": "b", "skipped": "no exploration fill in the window"}, "latched": {},
                             "due": []}, "idle", "no exploration fill"),
@@ -45,12 +53,13 @@ BRAIN: dict[str, tuple[dict[str, Any], str, str]] = {
     "limits_job": ({}, "idle", "no account is adaptive"),
     "loop_check": ({"status": "ok", "reason": "feedback_loop"}, "produced", ""),
     "monthly_review": ({"month": "2026-12", "status": "flagged", "error": None}, "produced", ""),
-    "news_coverage": ({"rows": 800}, "produced", ""),
-    "nightly_costs": ({**{a: {"ticks": 2_000_000, "fills": 0} for a in ACCOUNTS}, "exploration": {"stamped": 0}},
-                      "produced", ""),
+    "news_coverage": ({"rows": 800, "rows_last_day": 6}, "produced", ""),
+    "nightly_costs": ({**{a: {"ticks": 2_000_000, "ticks_last_day": 0} for a in ACCOUNTS},
+                       "exploration": {"stamped": 0}}, "nothing", "ticks_last_day 0"),
     "registry_outbox": ({"outbox": "empty"}, "idle", "outbox is empty"),
     "restore_drill": ({"files": 9710, "snapshot": "s"}, "produced", ""),
-    "saturday_retrain": ({"bars_synced": {"1m": 7824506}, "a-g0": {"challengers": []}}, "produced", ""),
+    "saturday_retrain": ({"bars_synced": {"1m": 7824506}, "newest_bar_utc": "2026-12-24T18:43:00+00:00",
+                           "newest_bar_before_utc": "2026-12-18T21:59:00+00:00"}, "produced", ""),
     "swap_reconcile": ({"reconciled": 0, "outside": []}, "idle", "no closed weekend crypto hold"),
     "tick_record": ({"skipped": "market open at 2026-12-31T21:10:12+00:00: runs only in the daily break or at the "
                                 "weekend"}, "nothing", "market open"),
@@ -146,12 +155,11 @@ def _job_line(tmp_path: Path, now: pd.Timestamp, name: str = "registry_outbox", 
 
 def test_a_job_that_runs_ok_and_produces_nothing_warns_after_its_declared_days_and_recovers_on_output(tmp_path):
     nothing = {"outbox": "cant_check"}
-    s, clock = _sched(tmp_path, [nothing, nothing, {"outbox": "empty"}, nothing, {"outbox": "cleared"}])
+    s, clock = _sched(tmp_path, [nothing, nothing, RuntimeError("x"), nothing, {"outbox": "cleared"}])
     _run(s, clock, 2)
     early = _job_line(tmp_path, clock["t"])
     assert early.status == "ok" and "no output since 2026-12-14 10:21 UTC" in early.reason
-    _run(s, clock, 1)                                                       # an idle run does not end the stretch
-    assert _job_line(tmp_path, clock["t"]).status == "ok"
+    _run(s, clock, 1)                                                       # a failed run does not end the stretch
     _run(s, clock, 1)
     late = _job_line(tmp_path, clock["t"])
     assert late.status == "warn" and "produced nothing since 2026-12-14 10:21 UTC (limit 3 days)" in late.reason
@@ -184,6 +192,145 @@ def test_a_rule_that_cannot_read_a_result_says_nothing_was_produced_and_never_st
     assert st.last_ok is True and st.output is not None and "not understood (KeyError)" in st.output.why
 
 
+def test_a_verdict_that_raises_never_leaves_a_finished_run_unrecorded(tmp_path, monkeypatch):
+    def boom(*_a: Any) -> None:
+        raise RuntimeError("judge")
+    monkeypatch.setattr(JO, "judge", boom)
+    s, clock = _sched(tmp_path, [{"outbox": "cleared"}])
+    _run(s, clock, 1)
+    st = s.state["registry_outbox"]
+    assert (st.last_ok, st.runs, st.last_result) == (True, 1, {"outbox": "cleared"}) and st.last_finished is not None
+
+
+OFF_DAY = pd.Timestamp("2026-12-19 23:20", tz="UTC")     # a Saturday
+NO_MINUTES = {"icm-demo": {"broker_minutes": 0}}
+
+
+@pytest.mark.parametrize(("job", "nothing", "done"), [
+    ("registry_outbox", {"outbox": "cant_check"}, {"outbox": "empty"}),
+    ("journal_compact", {"partitions": 0, "deferred": 3}, {"partitions": 0, "deferred": 0}),
+    ("tick_record", {"icm-demo": {"written": [], "behind": 2}}, {"icm-demo": {"written": [], "behind": 0}}),
+    ("monthly_review", {"month": "2026-12", "error": "x"}, {"skipped": "no review due (the month is past)"}),
+    ("har_days", {"status": "x"}, OFF)])
+def test_an_idle_run_that_found_nothing_left_to_do_ends_the_stretch(job, nothing, done):
+    """Waiting, 30 days with nothing to do, waiting again: a new stretch, never an instant warning."""
+    mark = JO.judge(job, nothing, None, T, T)
+    assert mark is not None and mark.since == T
+    for i in range(1, 31):
+        mark = JO.judge(job, done, mark, T + pd.Timedelta(days=i), T)
+    assert mark is not None and (mark.state, mark.since) == ("idle", None)
+    at = T + pd.Timedelta(days=31)
+    mark = JO.judge(job, nothing, mark, at, T)
+    assert mark is not None and mark.since == at
+    line = JO.line(job, _doc(**{job: mark}), at + pd.Timedelta(hours=1))
+    assert line is not None and not line[0]
+
+
+@pytest.mark.parametrize(("job", "nothing", "blocked", "slot"), [
+    ("feed_reconcile", NO_MINUTES, {"icm-demo": GONE}, T), ("feed_reconcile", NO_MINUTES, NO_MINUTES, OFF_DAY),
+    ("tick_record", {"a": {"written": [], "behind": 2}}, {"a": {"written": [], "behind": 0}, "b": GONE}, T),
+    ("limits_job", {"a": {"error": "x"}}, {"skipped": f"2026-12-19 {JO.WEEKEND_DECISION}"}, T)])
+def test_an_idle_run_that_could_not_have_produced_keeps_the_stretch(job, nothing, blocked, slot):
+    """A closed market or a missing box says nothing about the fault that began the stretch."""
+    mark = JO.judge(job, blocked, JO.judge(job, nothing, None, T, T), T + pd.Timedelta(days=1), slot)
+    assert mark is not None and (mark.state, mark.since) == ("idle", T)
+
+
+# ------------------------------------------------------------------------------------------------ the jobs' own results
+def _job_ctx(tmp_path: Path, **kw: Any) -> JobContext:
+    with Database.open(tmp_path, "aux").write():             # what every running install has
+        pass
+    return JobContext(settings=load_settings(), store=Store(tmp_path / "data"), state_dir=tmp_path,
+                      models=ModelRegistry(tmp_path / "models"), trials=TrialRegistry(tmp_path / "trials.jsonl"),
+                      accounts=[ACC], population=Population(tmp_path / "population.json"), **kw)
+
+
+def _real(job: str, ctx: JobContext, slot: pd.Timestamp = T) -> JO.Output:
+    return _out(job, JOBS[job](ctx, slot), slot)
+
+
+def test_the_real_broker_copy_has_output_only_when_the_session_day_was_captured(tmp_path, monkeypatch):
+    monkeypatch.setattr(BC, "RAW_DIR", tmp_path / "raw")
+    ctx, slot = _job_ctx(tmp_path), pd.Timestamp("2026-11-25 23:55", tz="UTC")
+    lo, hi = BC.session_bounds(slot.date())
+    minutes = pd.DataFrame({"ts_utc": pd.date_range(lo, hi, freq="min", inclusive="left"), "bid_close": 2000.0})
+    ctx.store.append("bars_1m_broker", minutes.head(10), source=BC.REFERENCE_ACCOUNT, symbol="XAUUSD")
+    missed = _real("broker_m1_copy", ctx, slot)
+    assert missed.state == "nothing" and missed.accounts == (BC.REFERENCE_ACCOUNT,) and "capture missed" in missed.why
+    ctx.store.append("bars_1m_broker", minutes, source=BC.REFERENCE_ACCOUNT, symbol="XAUUSD")
+    assert _real("broker_m1_copy", ctx, slot).state == "produced"
+
+
+def test_a_dead_news_collector_has_no_output_however_much_history_it_stored(tmp_path):
+    ctx = _job_ctx(tmp_path)
+    rec = pd.date_range(T - pd.Timedelta(days=9), T - pd.Timedelta(hours=2), freq="6h")
+    ctx.store.append("news", pd.DataFrame({
+        "item_id": [f"i{k}" for k in range(len(rec))], "ts_utc": rec - pd.Timedelta(minutes=5), "received_utc": rec,
+        "written_utc": rec, "title": "gold", "summary": "", "link": "", "scored": False, "relevance": float("nan")}),
+        source="rss")
+    assert _real("news_coverage", ctx).state == "produced"
+    later = T + pd.Timedelta(days=2)
+    dead = JOBS["news_coverage"](ctx, later)
+    assert dead["rows"] == len(rec) and _out("news_coverage", dead, later).state == "nothing"
+
+
+def test_the_weekly_sync_of_the_same_bar_file_twice_has_output_once(tmp_path):
+    from goldbot.data.release import load_into_store
+    f = tmp_path / "xauusd_1m_dukascopy_2024.parquet"
+
+    def save(days: int) -> None:
+        ts = pd.date_range("2024-03-04", periods=1440 * days, freq="min", tz="UTC")
+        pd.DataFrame({"ts_utc": ts, **{f"{s}_{k}": p for s, p in (("bid", 2000.0), ("ask", 2000.3))
+                                       for k in ("open", "high", "low", "close")},
+                      "spread_mean": 0.3, "spread_max": 0.4, "volume": 1.0, "tick_count": 10}).to_parquet(f)
+    ctx = _job_ctx(tmp_path, sync_bars=lambda store: load_into_store(store, [f]))
+    save(1)
+    assert _real("saturday_retrain", ctx).state == "produced"
+    again = JOBS["saturday_retrain"](ctx, T)
+    assert again["bars_synced"]["1m"] > 0 and _out("saturday_retrain", again).state == "nothing"
+    save(2)
+    assert _real("saturday_retrain", ctx).state == "produced"
+
+    def down(_s: Store) -> dict[str, int]:
+        raise OSError("no network")
+    assert "no network" in _real("saturday_retrain", _job_ctx(tmp_path, sync_bars=down)).why
+
+
+def test_the_cost_tables_have_no_output_once_the_newest_day_has_no_tick(tmp_path):
+    ctx = _job_ctx(tmp_path)
+    ts = pd.date_range(T - pd.Timedelta(hours=20), T - pd.Timedelta(hours=2), freq="1min")
+    ctx.store.append("ticks", pd.DataFrame({"ts_utc": ts, "bid": 2400.0, "ask": 2400.2}), source=ACC.account_id,
+                     symbol=ACC.symbol)
+    assert _real("nightly_costs", ctx).state == "produced"
+    later = T + pd.Timedelta(days=2)
+    lost = JOBS["nightly_costs"](ctx, later)
+    assert lost[ACC.account_id]["ticks"] == len(ts) and _out("nightly_costs", lost, later).state == "nothing"
+
+
+def test_a_calendar_feed_stuck_on_an_old_week_has_no_output(tmp_path):
+    feed = json.dumps([{"title": "CPI m/m", "country": "USD", "date": "2026-12-15T08:30:00-05:00", "impact": "High",
+                        "forecast": "", "previous": ""}])
+    ctx = _job_ctx(tmp_path, fetch_calendar=lambda: feed)
+    for job in ("calendar_archive", "calendar_archive_sunday"):
+        assert _real(job, ctx).state == "produced"
+        assert _real(job, ctx, T + pd.Timedelta(days=7)).state == "nothing"
+
+
+def test_a_host_first_started_after_the_review_window_is_idle_not_failing(tmp_path):
+    assert _real("monthly_review", _job_ctx(tmp_path), pd.Timestamp("2026-12-20 06:30", tz="UTC")).state == "idle"
+
+
+@pytest.mark.parametrize(("job", "state"), [
+    ("journal_compact", "idle"), ("swap_reconcile", "idle"), ("limits_job", "idle"), ("har_days", "idle"),
+    ("har_days_retry", "idle"), ("arm_lifecycle", "idle"), ("daily_review", "idle"), ("registry_outbox", "nothing"),
+    ("feed_reconcile", "nothing"), ("broker_ledger", "nothing"), ("cost_refresh_check", "idle"),
+    ("drift_watch", "idle"), ("tick_record", "nothing"), ("tick_record_winter", "nothing")])
+def test_the_real_jobs_on_an_empty_install_are_read_as_their_rule_says(tmp_path, job, state):
+    """Nothing traded, no broker connection: each job's own answer, not a copied one."""
+    out = _real(job, _job_ctx(tmp_path, clock=lambda: T))
+    assert out.state == state and "not understood" not in out.why, out
+
+
 # ------------------------------------------------------------------------------------------------ health
 def _doc(**marks: JO.OutputMark | None) -> dict[str, Any]:
     return {n: {"last_ok": True, "output": m.model_dump(mode="json") if m is not None else None} for n, m in marks.items()}
@@ -204,12 +351,13 @@ def test_forty_nights_like_the_brains_of_2027_01_01_raise_no_warning_and_every_i
     assert {j for j, x in lines.items() if x is not None and x[0]} == set()
     said = {j: x[1] for j, x in lines.items() if x is not None}
     assert said["broker_m1_copy"] == "idle: no broker box for icm-demo (reclaimed)"
+    assert said["nightly_costs"] == "idle: no broker box for icm-demo, icm-probe, vantage-demo (reclaimed)"
     assert said["tick_record"].startswith("idle: tick_record_winter does this work")
     assert set(said) == {j for j, (_, state, _) in BRAIN.items() if state != "produced"}
 
 
 def test_once_the_cost_window_has_no_tick_left_the_reclaimed_boxes_still_excuse_the_cost_tables():
-    jobs, now = _nights({"nightly_costs": {a: {"ticks": 0} for a in ACCOUNTS}})
+    jobs, now = _nights({"nightly_costs": {a: {"ticks": 0, "ticks_last_day": 0} for a in ACCOUNTS}})
     assert JO.line("nightly_costs", jobs, now, reclaimed=ACCOUNTS) == \
         (False, "idle: no broker box for icm-demo, icm-probe, vantage-demo (reclaimed)")
     overdue = JO.line("nightly_costs", jobs, now, reclaimed=ACCOUNTS[:2])    # one box answers: its zero is a fault

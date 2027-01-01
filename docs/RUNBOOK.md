@@ -2339,7 +2339,8 @@ any single trade losing more than the weekly cap (5% of equity). A breach makes 
 caps and kill switch keep working as before. The design says the project stops: send `/halt` (or press Halt on the
 dashboard) and review before doing anything else.
 `stop_rule` also FAILs with `cannot be judged, closed-trade record incomplete (...)` when the record lost trades, has an
-unreadable line, misses a close the broker ledger saw, or `aux.db` cannot be read: the trade that breaches the rule may
+unreadable line, misses a close the broker ledger saw, belongs to an account no broker-ledger report ever counted (an
+`aux.db` lost and made again, or a first trade before the next nightly `broker_ledger`), or `aux.db` cannot be read: the trade that breaches the rule may
 be the missing one. That is not a breach: repair what the line names (above). Nothing is halted and exits keep running.
 
 **Real-money limits (ADR 0106, in code, `goldbot/risk/real_money.py`).** On every live account, and on any account
@@ -2946,7 +2947,7 @@ before acting: it is not a reason to roll back. Tests: tests/test_rl_chain_healt
 
 ### A scheduled job that runs but produces nothing (`job:<name>` WARN "produced nothing since ...")
 The job finishes without an error and gave no output for its stated days (`goldbot/ops/job_output.py` RULES: 3 for a
-daily job, 5 for a weekday one, 14 for a weekly one). The line quotes what the job answered: fix that cause, then re-run the job (below)
+daily job, 5 for a weekday one, 14 for a weekly one). Output is what is new: the last day's ticks or headlines, a newer last bar, never stored history. The line quotes what the job answered: fix that cause, then re-run the job (below)
 or wait for its next slot; the first run with output clears it. A line that says `idle: <why>` is a job with
 legitimately nothing to do (switched off, no broker box, market closed, empty queue) and needs nothing. Nothing here
 trades or blocks an entry or an exit.

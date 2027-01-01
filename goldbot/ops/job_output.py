@@ -9,8 +9,10 @@ with a list of jobs allowed to be idle and why".
            switched-off feature, a reclaimed MT5 box, a closed market, an empty queue); `nothing`: it should have
            produced and did not, with what it said. A skip reason this module does not know is `nothing`, never idle.
   judge    the scheduler stores each run's `OutputMark` beside the result (JobState.output, never inside it: a result
-           keyed by account is read key by key elsewhere). `since` is the first run of the stretch without output; an
-           idle run neither starts nor ends a stretch, output ends it.
+           keyed by account is read key by key elsewhere). `since` is the first run of the stretch without output.
+           Output ends it, and so does an idle run that had nothing left to do (an empty queue, a feature switched
+           off): what began it is over. An idle run that could not have produced (`blocked`: a closed market, a
+           reclaimed box) says nothing about the fault and keeps it. No idle run starts one.
   overdue  health's line for a job whose stretch is at least `days` old, unless it is excused: every account without
            output is one whose reclaimed box health already reports (`reclaimed:<account>`), or the work is done by the
            job's other slot (`other_slot`: the two daily-break slots of tick_record).
@@ -38,6 +40,7 @@ class Output(FrozenRecord):
     state: State
     why: str = ""
     accounts: tuple[str, ...] = ()       # the accounts that gave no output, when the job works per account
+    blocked: bool = False                # idle because it could not have produced: the stretch goes on (`judge`)
 
 
 class OutputMark(FrozenRecord):
@@ -53,8 +56,9 @@ PRODUCED = Output(state="produced")
 
 # the skip reasons that are legitimate: their first words, as the jobs write them (tests/test_job_output.py gets each
 # one from the job itself). Every other "skipped" is `nothing`
+NO_BOX = "reclaimed (P9-RECLAIM-EXPECTED"                   # feed_reconcile, broker_ledger, tick_record: no MT5 box
 IDLE_SKIPS = (
-    "reclaimed (P9-RECLAIM-EXPECTED",                       # feed_reconcile, broker_ledger, tick_record: no MT5 box
+    NO_BOX,
     "always open: recorded by its engine",                  # tick_record: a 24/7 account
     "no enabled account has exploration on",                # daily_review: switched off in accounts.yaml
     "no demo probe_only account has exploration on",        # arm_lifecycle: as above
@@ -63,6 +67,7 @@ IDLE_SKIPS = (
     "no enabled account of a broker in the table",          # cost_refresh_check
     "no closed gold exploration fill or probe in the window",   # cost_refresh_check
     "window overlaps the table's measurement window",       # cost_refresh_check: a table younger than the window
+    "no review due",                                        # monthly_review: a host first started after the catch-up days
 )
 WEEKEND_DECISION = "is a weekend day: no decision"          # limits_job: the market is shut on the day decided for
 
@@ -71,8 +76,8 @@ def _nothing(why: str, *accounts: str) -> Output:
     return Output(state="nothing", why=why[:WHY_CHARS], accounts=accounts)
 
 
-def _idle(why: str) -> Output:
-    return Output(state="idle", why=why[:WHY_CHARS])
+def _idle(why: str, *, blocked: bool = False) -> Output:
+    return Output(state="idle", why=why[:WHY_CHARS], blocked=blocked)
 
 
 def _skip(r: Result) -> Output | None:
@@ -80,7 +85,9 @@ def _skip(r: Result) -> Output | None:
     if "skipped" not in r or not isinstance(r["skipped"], str):
         return None
     why = r["skipped"]
-    return _idle(why) if why.startswith(IDLE_SKIPS) or WEEKEND_DECISION in why else _nothing(f"skipped: {why}")
+    if why.startswith(NO_BOX) or WEEKEND_DECISION in why:
+        return _idle(why, blocked=True)
+    return _idle(why) if why.startswith(IDLE_SKIPS) else _nothing(f"skipped: {why}")
 
 
 def _n(v: Any) -> float:
@@ -113,7 +120,9 @@ def per_account(read: Callable[[Result], Output], *, none: str | None = None,
         got = {k: _skip(v) or read(v) for k, v in rows.items()}
         if bad := {k: o for k, o in got.items() if o.state == "nothing"}:
             return _nothing("; ".join(f"{k}: {o.why}" for k, o in bad.items()), *bad)
-        return PRODUCED if any(o.state == "produced" for o in got.values()) else next(iter(got.values()))
+        if any(o.state == "produced" for o in got.values()):
+            return PRODUCED
+        return next((o for o in got.values() if o.blocked), next(iter(got.values())))
     return whole
 
 
@@ -136,10 +145,12 @@ def _cost_refresh(r: Result) -> Output:
 
 
 def _saturday(r: Result) -> Output:
-    """The weekly bar sync (specialist retraining is retired: settings research.specialist_retrain)."""
-    got = r.get("bars_synced")
-    return PRODUCED if isinstance(got, Mapping) and any(_n(v) > 0 for v in got.values()) else \
-        _nothing(f"bars not synced: {got if isinstance(got, str) else 'no bars'}")
+    """The weekly bar sync (specialist retraining is retired: settings research.specialist_retrain). It loads the same
+    yearly files again, so its row counts prove nothing: the output is a newer last bar."""
+    got, before, after = r.get("bars_synced"), r.get("newest_bar_before_utc"), r.get("newest_bar_utc")
+    if not isinstance(got, Mapping) or not after:
+        return _nothing(f"bars not synced: {got if isinstance(got, str) else 'no bars'}")
+    return PRODUCED if not before or pd.Timestamp(after) > pd.Timestamp(before) else _nothing(f"no bar after {before}")
 
 
 def _m1_copy(r: Result) -> Output:
@@ -177,12 +188,12 @@ DAILY, WEEKDAYS, WEEKLY = 3, 5, 14       # three nights; three weeknights over a
 
 RULES: dict[str, OutputRule] = {
     # its cost tables; the exploration learner inside it is retired (ruling 2026-12-15) and judged by nothing here
-    "nightly_costs": OutputRule(read=per_account(counts("ticks"), pick=lambda k, v: "ticks" in v), days=WEEKDAYS,
+    "nightly_costs": OutputRule(read=per_account(counts("ticks_last_day"), pick=lambda k, v: "ticks" in v), days=WEEKDAYS,
                                 market_days=True),
     "cost_refresh_check": OutputRule(read=_cost_refresh, days=WEEKDAYS),
     "saturday_retrain": OutputRule(read=_saturday, days=WEEKLY),
-    "calendar_archive": OutputRule(read=counts("events"), days=DAILY),
-    "calendar_archive_sunday": OutputRule(read=counts("events"), days=WEEKLY),
+    "calendar_archive": OutputRule(read=counts("events_current"), days=DAILY),
+    "calendar_archive_sunday": OutputRule(read=counts("events_current"), days=WEEKLY),
     "drift_watch": OutputRule(read=_drift, days=DAILY),
     "feed_reconcile": OutputRule(read=per_account(counts("broker_minutes")), days=WEEKDAYS, market_days=True),
     "broker_m1_copy": OutputRule(read=_m1_copy, days=WEEKDAYS),
@@ -212,7 +223,7 @@ RULES: dict[str, OutputRule] = {
     "monthly_review": OutputRule(read=_monthly, days=DAILY),
     "swap_reconcile": OutputRule(read=counts("reconciled", zero="no closed weekend crypto hold to reconcile"),
                                  days=DAILY),
-    "news_coverage": OutputRule(read=counts("rows"), days=DAILY),
+    "news_coverage": OutputRule(read=counts("rows_last_day"), days=DAILY),
 }
 
 
@@ -229,7 +240,7 @@ def read(job: str, result: Result | None, slot: pd.Timestamp) -> Output | None:
         out = _nothing(f"result not understood ({type(exc).__name__})")
     day = slot.tz_convert("UTC").date()
     if out.state == "nothing" and rule.market_days and market_closed(day):
-        return _idle(f"market closed {day:%Y-%m-%d}: {out.why}")
+        return _idle(f"market closed {day:%Y-%m-%d}: {out.why}", blocked=True)
     return out
 
 
@@ -240,7 +251,7 @@ def judge(job: str, result: Result | None, previous: OutputMark | None, now: pd.
     if out is None:
         return None
     since = previous.since if previous is not None else None
-    if out.state == "produced":
+    if out.state == "produced" or out.state == "idle" and not out.blocked:
         since = None
     elif out.state == "nothing" and since is None:
         since = now
