@@ -65,6 +65,18 @@ def test_research_pass_reports_and_records_trials(release_dir, tmp_path, monkeyp
     assert [json.loads(line)["trial"] for line in registry.read_text().splitlines()] == [1, 2]
 
 
+def test_a_capped_quarter_refuses_a_run_without_a_rule_reference(release_dir, tmp_path, monkeypatch):
+    """The E-5 cap through the script itself, whatever quarter it is today: refused, and nothing is recorded."""
+    from goldbot.research.registry import quarter_of
+    _research_settings(monkeypatch, open_budget_preregistered_only=[quarter_of()])
+    registry = tmp_path / "registry.jsonl"
+    monkeypatch.setattr(sys, "argv", ["research_pass.py", "--bars", str(release_dir), "--registry", str(registry),
+                                      "--report", str(tmp_path / "report.md"), "--skip-screen"])
+    with pytest.raises(SystemExit, match="E-5 cap"):
+        rp.main()
+    assert not registry.exists() or not registry.read_text().strip()
+
+
 def test_missing_files_fail_clearly(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["research_pass.py", "--bars", str(tmp_path)])
     with pytest.raises(SystemExit, match="no xauusd_1m_dukascopy"):

@@ -4,9 +4,11 @@ Status: accepted (owner decision 2026-11-25; recorded by the research-director, 
 2027Q1. The quant-reviewer confirms the K accounting. Research and demo only: the phase gate still deflates at the full
 registry K.
 
-**Not applied (2027-01-01).** The settings change below was never made. The learning jobs this ceiling was for (sr-v2,
-sr-v3, zoo-v2) are retired (ADR 0125). 2027Q1 therefore runs on the default of 20 trials with 8 reserved, and 250 may
-not be cited as open budget. A higher figure needs a new record.
+**Not applied (2027-01-01).** The owner's acceptance of 250 stands as history and has not been withdrawn. The team never
+made the settings change below and will not: the main users of this ceiling (sr-v2, sr-v3, the model zoo) are closed or
+removed under ADR 0125. 2027Q1 runs on the default 20 trials with 8 reserved (12 open). 250 may not be cited or applied
+from this record, which replaces the 2026-12-24 box-learn rulings on that point. A higher figure needs a new dated
+record, quant-signed, before any booking.
 
 ## Context
 - **The owner's decision, 2026-11-25:** "allow absolutely anything", as recorded in the program director's execution

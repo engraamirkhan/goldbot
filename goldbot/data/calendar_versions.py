@@ -12,7 +12,10 @@ a release replaces the one held before it. This module keeps what that overwrite
 
 Written by the `calendar_archive` job after the current rows are stored, and once from the daily backups by
 scripts/recover_calendar_versions.py (`copies_in`, `date_copies`).
-"""
+
+For research: a moved or withdrawn event keeps its old row (a new time is a new event_id), and a version overwritten
+between two backups before this table existed is lost. Receipt times only err late. `previous` reveals earlier
+outcomes, so a research reader still cuts the holdout itself."""
 from __future__ import annotations
 
 from pathlib import Path
