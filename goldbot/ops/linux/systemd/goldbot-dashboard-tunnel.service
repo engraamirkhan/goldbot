@@ -1,0 +1,54 @@
+[Unit]
+# The dashboard's public address: a Cloudflare quick tunnel to the API (RUNBOOK 2.7). EVERY start gets a new random
+# address; the Telegram service reads it from the metrics port below and sends it to the owner, so restart this unit only
+# when the address may change. Never gives up; waits longer after each failed try (10 s to 5 min), because each one asks
+# the provider for a tunnel.
+StartLimitIntervalSec=0
+Description=goldbot dashboard tunnel (public address to the local API)
+After=network-online.target goldbot-api.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20251 --url http://127.0.0.1:8787
+Restart=always
+RestartSec=10
+RestartSteps=5
+RestartMaxDelaySec=300
+# It faces the internet and needs nothing of this host but one local port: a throwaway user with no home, no files to
+# write, no capabilities and no sight of goldbot's tree, secrets or keys.
+DynamicUser=yes
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-/opt/goldbot -/var/lib/goldbot -/etc/goldbot
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+# not the provider's metadata service, not the private network (DNS is the local stub, 127.0.0.53). The filter is by address;
+# a port filter is not worth a second mechanism: accepted (security review 2027-01-01)
+IPAddressDeny=link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+UMask=0077
+LimitCORE=0
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

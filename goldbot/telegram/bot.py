@@ -20,6 +20,9 @@ from goldbot.execution.not_placed import card_text
 from goldbot.ops import accounts
 from goldbot.ops.account_view import proposal_budget_from_state
 from goldbot.ops.alert_log import log_alert, log_ended
+from goldbot.ops.checks.dashboard_tunnel import enabled_here
+from goldbot.ops.dashboard_address import message as address_message
+from goldbot.ops.dashboard_address import read_address, record_told, told
 from goldbot.ops.deadman import HEALTH_STALE_S, DeadMan, start_liveness
 from goldbot.ops.deploy import DeployWatch, offer_text
 from goldbot.ops.deploy_slot import IssueNotes, status_issue
@@ -50,6 +53,7 @@ except ImportError:  # pragma: no cover
 DEPLOY_EVERY_S = 600             # new version on main with CI passed -> offered to the owner (one click)
 AUTOMODE_EVERY_S = 900           # auto-mode evidence (A10): offered once per mode epoch when it holds
 LIMITS_EVERY_S = 30              # risk-limit change FYI (goldbot/telegram/limits_notices.py)
+ADDRESS_EVERY_S = 60             # a new public dashboard address (goldbot/ops/dashboard_address.py)
 DIGEST_EVERY_S = 60              # morning report due check (telegram.digest_at; once a day, late <= 6 h; Sunday: weekly)
 HEALTH_EVERY_S = 60               # health checks + alert dedupe: a silent service is reported within ~6 min (S5)
 HEALTH_SLOW_S = 20.0              # a health pass longer than this logs a warning (it held the pump ~50 s, 2026-11-10)
@@ -191,6 +195,7 @@ class TelegramBot:  # pragma: no cover - needs network + token
             self.app.add_handler(CommandHandler(c, self._on_command))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._on_text))
         self._pending_prompt: asyncio.Future | None = None
+        self._address_sent: str | None = None                   # the dashboard address this process sent last
         self._health_task: asyncio.Task[None] | None = None     # the running health pass, at most one (_pump)
         self._pump_task: asyncio.Task[None] | None = None       # cancelled in post_shutdown, never left pending
         accounts.register_prompter(self.prompt_sync)
@@ -246,6 +251,8 @@ class TelegramBot:  # pragma: no cover - needs network + token
                 await self._digest_pass()
             if n % max(int(LIMITS_EVERY_S / self.poll_s), 1) == 0:
                 await self._limits_pass()
+            if n % max(int(ADDRESS_EVERY_S / self.poll_s), 1) == 0:
+                await self._address_pass()
             if self.deploy is not None:
                 await self._deploy_pass(offer=n % max(int(DEPLOY_EVERY_S / self.poll_s), 1) == 0,
                                         report=n % max(int(30 / self.poll_s), 1) == 0)
@@ -352,6 +359,23 @@ class TelegramBot:  # pragma: no cover - needs network + token
                 await asyncio.to_thread(self.limits_notices.ack, ack)    # only after delivery: retried next pass
         except Exception:
             log.exception("limits pass")
+
+    async def _address_pass(self) -> None:
+        """Send the owner the dashboard's public address when it is one he has not been told (each start of the tunnel
+        gets a new one; goldbot/ops/dashboard_address.py). No link preview: Telegram's servers would open the page. The
+        address never reaches the log."""
+        try:
+            # not enabled: whatever answers on that port is not our tunnel, and its link must not reach the owner
+            address = await asyncio.to_thread(read_address) if enabled_here() else None
+            if address is None or await asyncio.to_thread(told, self.state_dir, address):
+                return
+            if address != self._address_sent:       # sent, but not recorded (a full disk): record again, never send again
+                for uid in self.owner_ids:
+                    await self.app.bot.send_message(uid, address_message(address), disable_web_page_preview=True)
+                self._address_sent = address
+            await asyncio.to_thread(record_told, self.state_dir, address)   # only after delivery: retried next pass
+        except Exception as exc:                # noqa: BLE001 - the type only: a traceback could carry the address
+            log.error("address pass: %s", type(exc).__name__)
 
     def _eligibility(self) -> automode.Eligibility:
         return automode.auto_mode_eligibility_from_state(self.state_dir, self.settings)

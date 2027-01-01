@@ -139,6 +139,7 @@ from goldbot.ops.checks.checkout_drift import (  # incident 2026-12-01 (register
 )
 from goldbot.ops.checks.compaction import check_compaction
 from goldbot.ops.checks.cpcv import check_cpcv_evidence
+from goldbot.ops.checks.dashboard_tunnel import check_dashboard_tunnel, enabled_here  # SEC-7 (registers it)
 from goldbot.ops.checks.deploy_slot import check_deploy_slot  # DEPLOY-SLOT-MISSED (registers it)
 from goldbot.ops.checks.discovery import check_discovery_last_run  # ADR 0090 SRE GO (registers it)
 from goldbot.ops.checks.dp_serving import (
@@ -263,10 +264,12 @@ from goldbot.ops.checks.services import (
     check_service_schema_skew,
 )
 from goldbot.ops.checks.tunnel import TunnelUnit, check_tunnel, has_tunnels, read_tunnels  # registers it
+from goldbot.ops.checks.unit_drift import brain_root, check_unit_drift  # ROOT-UNIT-DRIFT (registers it)
 from goldbot.ops.checks.vantage_cohort import (
     check_vantage_cohort_end_due,  # vantage cohort rule 7, counts only (registers it)
 )
 from goldbot.ops.checks.work_cycle import check_work_cycle  # CYCLE-SIGNIN-EXPIRY (registers it)
+from goldbot.ops.dashboard_address import read_address
 from goldbot.ops.limits_job import check_limits_controller, check_limits_coverage
 from goldbot.ops.observe import check_observe
 from goldbot.ops.swap_reconcile import check_swap_reconcile
@@ -447,6 +450,8 @@ __all__ = [
     "check_host_idle",
     "check_deploy_slot",
     "check_tunnel",
+    "check_dashboard_tunnel",
+    "check_unit_drift",
     "check_stop_coverage",
     "check_capped_reasons",
     "check_demo_floor",
@@ -542,6 +547,12 @@ class HealthContext(Record):
     usage_reader: Callable[[pd.Timestamp], list[UsageSample]] | None = None
     # () -> this host's bridge tunnel units (from_runtime sets it on the brain); None omits check_tunnel
     tunnel_reader: Callable[[], list[TunnelUnit]] | None = None
+    # SEC-7: () -> the dashboard's public address while its tunnel is connected, else None (from_runtime sets it where the
+    # tunnel's unit is enabled); None omits check_dashboard_tunnel
+    address_reader: Callable[[], str | None] | None = None
+    # ROOT-UNIT-DRIFT: the root of the file system the systemd units are read from (from_runtime: / on the brain); None
+    # omits check_unit_drift
+    units_root: Path | None = None
     # when this host's settings last changed (settings.local.yaml's mtime, else settings.yaml's): the latest moment a
     # flag such as research.discovery.enabled can have been turned on (check_discovery_last_run); None: unknown
     settings_changed: UtcTimestamp | None = None
@@ -598,6 +609,7 @@ class HealthContext(Record):
                    observe_lanes=observed, etc_dir=Path("/etc") if sys.platform.startswith("linux") else None,
                    usage_reader=read_usage if on_provider() else None,
                    tunnel_reader=read_tunnels if has_tunnels() else None,
+                   address_reader=read_address if enabled_here() else None, units_root=brain_root(),
                    entry_supply=partial(_entry_supply_view, settings) if settings is not None else None,
                    settings_changed=_settings_changed(Path(settings_path)))
 

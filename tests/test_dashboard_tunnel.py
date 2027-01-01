@@ -1,0 +1,255 @@
+"""SEC-7: the dashboard tunnel runs unprivileged and survives a reboot, the owner is told a new address privately, health
+says when it is down, and the API publishes neither its docs pages nor its schema."""
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import re
+import sqlite3
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from goldbot.api.app import create_app
+from goldbot.ops import dashboard_address as A
+from goldbot.ops import health
+from goldbot.ops.checks import dashboard_tunnel as D
+from goldbot.telegram import bot as botmod
+from tests.test_health import make_ctx
+
+ROOT = Path(__file__).resolve().parents[1]
+UNIT = ROOT / "goldbot" / "ops" / "linux" / "systemd" / "goldbot-dashboard-tunnel.service"
+HOST = "four-made-up-words.trycloudflare.com"
+
+
+def _directives() -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for line in UNIT.read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            out.setdefault(k, []).append(v)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the unit
+def test_the_tunnel_runs_without_privileges_and_cannot_see_goldbot():
+    d = _directives()
+    assert d["DynamicUser"] == ["yes"] and "User" not in d
+    for k, v in {"NoNewPrivileges": "true", "ProtectSystem": "strict", "ProtectHome": "true", "PrivateTmp": "true",
+                 "PrivateDevices": "true", "ProtectProc": "invisible", "CapabilityBoundingSet": "",
+                 "AmbientCapabilities": "", "RestrictNamespaces": "true", "MemoryDenyWriteExecute": "true"}.items():
+        assert d[k] == [v], k
+    hidden = " ".join(d["InaccessiblePaths"]).split()
+    assert {"-/opt/goldbot", "-/var/lib/goldbot", "-/etc/goldbot"} <= set(hidden)
+    assert "ReadWritePaths" not in d and "StateDirectory" not in d
+    assert "link-local" in d["IPAddressDeny"][0]                 # the provider's metadata service
+
+
+def test_the_tunnel_starts_at_boot_and_never_gives_up():
+    d = _directives()
+    assert d["WantedBy"] == ["multi-user.target"] and d["Restart"] == ["always"] and d["StartLimitIntervalSec"] == ["0"]
+    assert int(d["RestartSec"][0]) >= 5 and "RestartMaxDelaySec" in d      # each start asks for a new address
+
+
+def test_the_tunnel_carries_the_dashboard_only_and_answers_where_the_reader_asks():
+    [cmd] = _directives()["ExecStart"]
+    assert cmd.startswith("/usr/bin/cloudflared ") and "--no-autoupdate" in cmd
+    assert re.findall(r"--url (\S+)", cmd) == ["http://127.0.0.1:8787"]
+    assert "http://" + re.findall(r"--metrics (\S+)", cmd)[0] == A.METRICS
+    assert "token" not in cmd
+
+
+# ------------------------------------------------------------------------------------------------ reading the address
+class _Cloudflared:
+    """cloudflared's two local endpoints, as 2026.10.0 answers them."""
+
+    def __init__(self, ready: int = 200, body: bytes | None = None) -> None:
+        answers = {"/ready": (ready, b'{"status":200,"readyConnections":1}'),
+                   "/quicktunnel": (200, body if body is not None else json.dumps({"hostname": HOST}).encode())}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                code, data = answers[self.path]
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a: Any) -> None:
+                pass
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+
+    def __enter__(self) -> str:
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        return self.url
+
+    def __exit__(self, *a: object) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def test_the_address_is_read_from_cloudflared_itself():
+    with _Cloudflared() as url:
+        assert A.read_address(url) == f"https://{HOST}"
+
+
+def test_an_address_without_a_connection_is_no_address():
+    with _Cloudflared(ready=503) as url:
+        assert A.read_address(url) is None
+    assert A.read_address(url) is None                                       # nothing listens any more
+
+
+@pytest.mark.parametrize("body", [b"", b"[]", b"{}", b'{"hostname": null}', b'{"hostname": ""}', b"\xff\xfe",
+                                  b'{"hostname": "evil.example.com"}', b'{"hostname": "x.trycloudflare.com/@evil"}',
+                                  b'{"hostname": "x.trycloudflare.com\\n"}'])
+def test_anything_but_a_quick_tunnel_name_is_no_address(body):
+    with _Cloudflared(body=body) as url:
+        assert A.read_address(url) is None
+
+
+# ------------------------------------------------------------------------------------------------ telling the owner
+def test_each_address_is_told_once_and_only_its_hash_is_stored(tmp_path):
+    first, second = f"https://{HOST}", "https://another-one.trycloudflare.com"
+    assert not A.told(tmp_path, first)
+    A.record_told(tmp_path, first)
+    assert A.told(tmp_path, first) and not A.told(tmp_path, second)
+    A.record_told(tmp_path, second)
+    assert A.told(tmp_path, second) and not A.told(tmp_path, first)           # the newest address is the one that counts
+    [db] = tmp_path.glob("*.db")
+    assert b"trycloudflare" not in db.read_bytes() and db.stat().st_mode & 0o077 == 0
+
+
+class _Sender:
+    def __init__(self, fail: int = 0) -> None:
+        self.sent: list[tuple[int, str, dict[str, Any]]] = []
+        self.fail = fail
+
+    async def send_message(self, uid: int, text: str, **kw: Any) -> None:
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("telegram is down")
+        self.sent.append((uid, text, kw))
+
+
+@pytest.fixture(autouse=True)
+def _enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(botmod, "enabled_here", lambda: True)
+
+
+def _bot(tmp_path: Path, sender: _Sender) -> botmod.TelegramBot:
+    b = object.__new__(botmod.TelegramBot)
+    b.owner_ids, b.state_dir, b.app, b._address_sent = {7}, str(tmp_path), SimpleNamespace(bot=sender), None
+    return b
+
+
+def test_the_owner_gets_a_new_address_once_and_without_a_preview(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    s = _Sender()
+    b = _bot(tmp_path, s)
+    for _ in range(3):
+        asyncio.run(b._address_pass())
+    [(uid, text, kw)] = s.sent
+    assert uid == 7 and f"https://{HOST}" in text and "sign in" in text
+    assert kw["disable_web_page_preview"] is True                # Telegram's servers never open the dashboard
+    assert HOST not in caplog.text
+
+
+def test_a_failed_send_is_tried_again_and_never_logs_the_address(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    s = _Sender(fail=1)
+    b = _bot(tmp_path, s)
+    asyncio.run(b._address_pass())
+    assert s.sent == [] and not A.told(tmp_path, f"https://{HOST}")
+    asyncio.run(b._address_pass())
+    assert len(s.sent) == 1
+    assert HOST not in caplog.text
+
+
+def test_an_address_that_cannot_be_recorded_is_not_sent_every_minute(tmp_path, monkeypatch):
+    def full(*a: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    s = _Sender()
+    b = _bot(tmp_path, s)
+    with monkeypatch.context() as m:
+        m.setattr(botmod, "record_told", full)
+        asyncio.run(b._address_pass())
+        asyncio.run(b._address_pass())
+    asyncio.run(b._address_pass())
+    assert len(s.sent) == 1 and A.told(tmp_path, f"https://{HOST}")
+
+
+def test_nothing_on_that_port_is_believed_while_the_unit_is_disabled(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod, "enabled_here", lambda: False)
+    monkeypatch.setattr(botmod, "read_address", lambda: f"https://{HOST}")
+    s = _Sender()
+    asyncio.run(_bot(tmp_path, s)._address_pass())
+    assert s.sent == [] and not A.told(tmp_path, f"https://{HOST}")
+
+
+def test_no_tunnel_no_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(botmod, "read_address", lambda: None)
+    s = _Sender()
+    asyncio.run(_bot(tmp_path, s)._address_pass())
+    assert s.sent == [] and not list(tmp_path.iterdir())
+
+
+# ------------------------------------------------------------------------------------------------ the health line
+def _check(tmp_path: Path, address: str | None) -> health.Check | None:
+    return health.check_dashboard_tunnel(make_ctx(tmp_path, address_reader=lambda: address))
+
+
+def test_a_connected_tunnel_is_ok_once_the_owner_has_the_address(tmp_path):
+    c = _check(tmp_path, f"https://{HOST}")
+    assert c is not None and c.status == "warn" and "not been sent" in c.reason
+    A.record_told(tmp_path, f"https://{HOST}")
+    c = _check(tmp_path, f"https://{HOST}")
+    assert c is not None and c.status == "ok"
+    assert HOST not in c.reason
+
+
+def test_a_tunnel_without_a_connection_fails_and_reaches_the_owner(tmp_path):
+    c = _check(tmp_path, None)
+    assert c is not None and c.status == "fail" and "RUNBOOK" in c.reason
+    assert health._alerting(c.name, c.status)
+
+
+def test_an_unreadable_record_is_never_ok(tmp_path, monkeypatch):
+    def boom(*a: object) -> bool:
+        raise sqlite3.OperationalError("locked")
+    monkeypatch.setattr(D, "told", boom)
+    c = _check(tmp_path, f"https://{HOST}")
+    assert c is not None and c.status == "warn" and "can't check" in c.reason
+
+
+def test_only_a_host_with_the_unit_enabled_has_the_line(tmp_path):
+    assert health.check_dashboard_tunnel(make_ctx(tmp_path)) is None
+    wants = tmp_path / "multi-user.target.wants"
+    assert not D.enabled_here(tmp_path)
+    wants.mkdir()
+    (wants / UNIT.name).symlink_to("/etc/systemd/system/" + UNIT.name)        # its target need not exist here
+    assert D.enabled_here(tmp_path)
+
+
+# ------------------------------------------------------------------------------------------------ the API
+@pytest.mark.parametrize("dist", [False, True])
+def test_the_api_serves_neither_docs_nor_schema(tmp_path, dist):
+    web = tmp_path / "dist"
+    if dist:                                              # production: an unknown path is the dashboard's own page
+        (web / "assets").mkdir(parents=True)
+        (web / "index.html").write_text("<title>goldbot</title>")
+    c = TestClient(create_app(tmp_path / "state", web_dist=web))
+    for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        r = c.get(path)
+        assert "swagger" not in r.text.lower() and "redoc" not in r.text.lower() and '"paths"' not in r.text
+        assert r.status_code == (200 if dist else 404)
+
+
+def test_the_schema_is_still_exported_for_the_web_client(tmp_path):
+    schema = create_app(tmp_path, web_dist=tmp_path / "none").openapi()
+    assert schema == json.loads((ROOT / "web" / "openapi.json").read_text())

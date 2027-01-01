@@ -47,7 +47,7 @@ def _no_op_passes(b: botmod.TelegramBot, monkeypatch: pytest.MonkeyPatch, sent: 
     async def nothing() -> None:
         return None
     monkeypatch.setattr(b, "_outbox_pass", outbox_pass)
-    for name in ("_automode_pass", "_digest_pass", "_limits_pass"):
+    for name in ("_automode_pass", "_digest_pass", "_limits_pass", "_address_pass"):
         monkeypatch.setattr(b, name, nothing)
 
 
