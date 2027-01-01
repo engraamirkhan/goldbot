@@ -1456,6 +1456,21 @@ swapon --show
 To restore one file only, restore into an empty folder as in step 2 and copy that file. Stop the service that
 writes it first. Restored folders are created owner-only (mode 0700): they hold the databases unencrypted.
 
+**Recover the earlier calendar versions** (finding CALENDAR-LAST-COPY-WINS). `calendar_events` keeps one current copy per
+event; `calendar_event_versions` keeps every version with the time it was received. The versions from before that table
+existed are only in the nightly backups, so run this once on the brain **before the first retention run below**, which
+thins them. It needs no service stopped, under 1 MB of scratch and under 1 MB kept, and takes about 10 minutes:
+```bash
+cd /opt/goldbot
+sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py           # dry run: counts, writes nothing
+sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py --apply   # adds them
+sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py           # must say: 0 versions to add
+```
+It only reads the backups and never writes `calendar_events`. Repeating it is safe. Not between 22:00 and 23:30 UTC, nor
+during a retention run. If it names a snapshot it could not read, run it again. Run it again too when health says
+`calendar_archive: error calendar versions not recorded`: the news blackout is not affected (the current rows are stored
+first), and that night's backup holds the missed copy.
+
 **Monthly retention, on your Mac** (health `backup_prune` reminds you after 45 days). Once, install restic
 (`brew install restic`) and store four Keychain items; each `security` command prompts for the value:
 ```bash
@@ -1464,6 +1479,7 @@ security add-generic-password -a goldbot -s restic-password -w                 #
 security add-generic-password -a goldbot -s restic-retention-s3-access-key -w  # the RETENTION key: access key
 security add-generic-password -a goldbot -s restic-retention-s3-secret-key -w  # the RETENTION key: secret
 ```
+Before the very first run, recover the calendar versions (above): the run deletes most of the backups they are in.
 Then, on the first weekend of each month, from the repository folder:
 ```bash
 scripts/backup_retention.sh --dry-run   # lists what would be forgotten (14 daily, 8 weekly, 12 monthly kept)
@@ -1570,7 +1586,7 @@ Weekdays are Mon-Fri. A job missed while the VPS was down is run once on restart
 
 | Job | When (UTC) | What it does |
 | --- | --- | --- |
-| `calendar_archive` | Daily 06:10 | Stores the Forex Factory week in the `calendar_events` table (feeds the news blackout). |
+| `calendar_archive` | Daily 06:10 | Stores the Forex Factory week in the `calendar_events` table (feeds the news blackout), one current row per event; each changed version is also kept, with its receipt time, in `calendar_event_versions` (0.6). |
 | `daily_review` | Daily 06:15 (before the 06:45 morning report) | Learning-ops review of the day before on the three learning hosts: costs per broker and session, fill rate, refusal reasons, volume against the ~290 a day plan, arm health (`breached`/`ok` only), data and clock integrity -> `state/aux/daily_review/<day>.json` (Mondays also `weekly-<sunday>.json` with up to 4 variant proposals for the research director). Retires an arm at its pre-registered H-61 stop (the engine stops its new entries within a minute; its open trades keep every exit) and refits a cost cell after 200 fills. Opens or comments on a `learning-ops` issue on an incident or two low-volume days, and comments once a day on #34, with the `github-token`; without it the text is in `state/aux/daily_review/outbox/`. Its two lines are in the morning report. By hand: `python -m goldbot.ops.run daily-review --date YYYY-MM-DD --dry-run`. Nothing to do. |
 | `agents_presession` | Mon-Fri 06:30 | Macro and news analyst writes the pre-session briefing. |
 | `nightly_costs` | Mon-Fri 23:10 | Builds each account's spread/slippage cost table `state\costs_<account>.json`, with the swap and commission the terminal reports (`state\broker_terms_<account>.json`, written by the engine every 6 hours); re-runs the account classifier (`state\classifier_<account>.json`) every night while the class is unknown and on Fridays once it is known. Until an account has been classified (1,000+ London/New York ticks logged) or declares `account_class` in `config/accounts.yaml` (icm-demo: `raw`), its engine opens no positions and the health check warns "account class unknown"; a measured class that disagrees with the declared one makes the stricter (Standard) win and the health check warns "declared raw, measured standard: check the account type"; on a Standard account the 15m families except session-open are off. After the cost tables it runs the exploration learner and then the feature snapshots. Arm shares are equal among the enterable arms (`research.exploration.allocator`). The feature snapshots are the point-in-time default-feature row of every gold candidate, up to 600 decision bars a night (newest first; aux.db `exploration_feature_snapshots`). The job's output reports `coverage_1d`. |
