@@ -247,6 +247,7 @@ def test_recovery_is_a_dry_run_by_default(brain, capsys):
     assert run() == 0
     assert _tree(root / "data") == before
     out = capsys.readouterr().out
+    assert "0 rows dated differently per row than per slot" in out
     assert "6 snapshots" in out and "4 versions to add" in out and "nothing written" in out
     assert not any((root / "work").iterdir())                        # scratch removed
 
@@ -306,3 +307,58 @@ def test_a_receipt_time_is_never_earlier_than_the_proof(tmp_path):
     os.utime(part, (wrote.timestamp(), wrote.timestamp()))
     got = cv.date_copies([cv.copies_in(root)])
     assert (got["available_utc"] == wrote).all() and set(got["received_utc"]) == {MON, MON + DAY}
+
+
+def _part(root: Path, name: str, df: pd.DataFrame, wrote: pd.Timestamp) -> Path:
+    """A `calendar_events` folder holding `df` in one file written at `wrote`."""
+    pdir = root / name / "source=forexfactory" / "symbol=XAUUSD" / "year=2026" / "month=10"
+    pdir.mkdir(parents=True)
+    df.to_parquet(pdir / "part-1.parquet", index=False)
+    os.utime(pdir / "part-1.parquet", (wrote.timestamp(), wrote.timestamp()))
+    return root / name
+
+
+def test_a_forced_rerun_under_the_old_slot_is_dated_by_its_own_file(tmp_path):
+    """Monday's slot run again on Wednesday, an hour after the release, with a backup in between: both copies carry
+    Monday's stamp, and the later one must not take the earlier one's time."""
+    before, after = MON + pd.Timedelta(seconds=20), CPI + pd.Timedelta(hours=1)
+    found = [cv.copies_in(_part(tmp_path, "mon", parse_ff_week(_feed("0.2%"), MON, TIER1), before)),
+             cv.copies_in(_part(tmp_path, "wed", parse_ff_week(_feed("9.9%"), MON, TIER1), after))]
+    got = cv.date_copies(found)
+    assert dict(zip(got["forecast"], got["available_utc"]))["9.9%"] == after
+    s = Store(tmp_path / "data")
+    cv.record(s, got)
+    assert cv.held_before_release(s).set_index("title")["forecast"]["CPI m/m"] == "0.2%"
+    assert cv.rerun_rows(found) == 1                                 # the CPI row; the unchanged one is not a re-run's
+    assert cv.rerun_rows(found[:1]) == 0
+
+
+def test_a_missing_value_is_part_of_the_row_not_a_reason_to_lose_it(tmp_path):
+    df = parse_ff_week(_feed("0.2%"), MON, TIER1)
+    df.loc[0, "forecast"] = None
+    got = cv.date_copies([cv.copies_in(_part(tmp_path, "a", df, MON + DAY))])
+    assert len(got) == 2 and (got["available_utc"] == MON + DAY).all()
+
+
+def test_recovery_adds_nothing_the_live_job_already_recorded(tmp_path):
+    """The live job stores the current rows, then stamps the version: the file is a little older than the stamp."""
+    found = []
+    for d, f in enumerate(["0.2%", "0.3%", "0.2%"]):                 # A, B, A: three versions
+        slot = MON + d * DAY
+        _run(tmp_path, _feed(f), slot, at=slot + pd.Timedelta(seconds=9))
+        for p in (tmp_path / "data" / "calendar_events").rglob("*.parquet"):
+            t = (slot + pd.Timedelta(seconds=8.99)).timestamp()
+            os.utime(p, (t, t))
+        found.append(cv.copies_in(tmp_path / "data" / "calendar_events"))
+    s = Store(tmp_path / "data")
+    assert [f for f, _ in _versions(tmp_path)] == ["0.2%", "0.3%", "0.2%"]
+    assert cv.pending(s, cv.date_copies(found)).empty
+    fresh = Store(tmp_path / "fresh" / "data")
+    assert cv.record(fresh, cv.date_copies(found)) == 4              # from the backups alone: the same three, and one
+    assert [f for f, _ in _versions(tmp_path / "fresh")] == ["0.2%", "0.3%", "0.2%"]
+
+
+def test_a_value_that_comes_back_within_one_slot_is_still_recorded_live(tmp_path):
+    for h, f in enumerate(["0.2%", "0.3%", "0.2%"]):                 # the same slot, forced again twice
+        _run(tmp_path, _feed(f), MON, at=MON + pd.Timedelta(hours=h + 1))
+    assert [f for f, _ in _versions(tmp_path)] == ["0.2%", "0.3%", "0.2%"]

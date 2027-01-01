@@ -75,6 +75,8 @@ def recover(restic: bk.Restic, data_root: Path, work_dir: Path, *, apply: bool) 
     later = add["event_id"].duplicated().sum()
     print(f"{sum(not f.empty for f in found[1:])} snapshots hold the calendar; {copies['received_utc'].nunique()} fetches, "
           f"{copies['event_id'].nunique()} events")
+    print(f"{cv.rerun_rows(found)} rows dated differently per row than per slot (over a minute; above 0: a slot was run "
+          "again with new values, and each is dated by its own file)")
     print(f"{len(add)} versions to add: {add['event_id'].nunique()} events, {later} later versions of one of them")
     if apply:
         print(f"added {cv.record(store, copies)}")

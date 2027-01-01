@@ -37,7 +37,9 @@ def _utc_us(s: pd.Series) -> pd.Series:
 
 def new_versions(known: pd.DataFrame, copies: pd.DataFrame) -> pd.DataFrame:
     """The rows of `copies` (EVENT_COLUMNS + available_utc, any order) that are a version `known` does not hold: their
-    content differs from the newest version, known or new, received before them."""
+    content differs from the newest version, known or new, received before them. A copy `known` already holds (same
+    event, stamp and content) at that time or later is the same fetch: the backup's file is written just before the live
+    job stamps its version. Received later than the known row, it is a value that came back and is judged as any other."""
     new = copies[COLUMNS].copy()
     for c in ("ts_utc", "received_utc", "available_utc"):
         new[c] = _utc_us(new[c])
@@ -46,16 +48,23 @@ def new_versions(known: pd.DataFrame, copies: pd.DataFrame) -> pd.DataFrame:
     both = new.assign(_known=False)
     if not known.empty:
         old = known[COLUMNS].copy()
-        old["available_utc"] = _utc_us(old["available_utc"])
+        for c in ("received_utc", "available_utc"):
+            old[c] = _utc_us(old[c])
         both = pd.concat([old.assign(_known=True), both], ignore_index=True)
     both = both.sort_values("available_utc", kind="stable").reset_index(drop=True)       # a tie: the known row first
+    rows = [(r["event_id"], r["received_utc"], r["available_utc"], bool(r["_known"]),
+             tuple("" if pd.isna(r[c]) else str(int(r[c])) if c == "tier" else str(r[c]) for c in CONTENT))
+            for r in both.to_dict("records")]
+    stored = {(event, stamp, said): at for event, stamp, at, is_known, said in rows if is_known}      # the newest wins
     held: dict[str, tuple[str, ...]] = {}
     add = []
-    for i, r in enumerate(both[["event_id", *CONTENT, "_known"]].to_dict("records")):
-        said = tuple("" if pd.isna(r[c]) else str(int(r[c])) if c == "tier" else str(r[c]) for c in CONTENT)
-        if not r["_known"] and held.get(r["event_id"]) != said:
-            add.append(i)
-        held[r["event_id"]] = said
+    for i, (event, stamp, at, is_known, said) in enumerate(rows):
+        if not is_known:
+            if (known_at := stored.get((event, stamp, said))) is not None and known_at >= at:
+                continue
+            if held.get(event) != said:
+                add.append(i)
+        held[event] = said
     return both.loc[add, COLUMNS].reset_index(drop=True)
 
 
@@ -112,15 +121,33 @@ def copies_in(calendar_dir: Path, source: str = SOURCE) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=[*EVENT_COLUMNS, "wrote_utc"])
 
 
-def date_copies(found: Iterable[pd.DataFrame]) -> pd.DataFrame:
-    """The distinct copies of `copies_in` frames, each dated by proof: a fetch's rows arrived together and no later than
-    the earliest write of any file holding them, so that write is `available_utc` (never before the fetch's stamp)."""
+def _proofs(found: Iterable[pd.DataFrame]) -> pd.DataFrame:
+    """The rows of `copies_in` frames with `_row`, the earliest write of any file holding exactly that row, and `_slot`,
+    the earliest write of any file holding any row of its stamp."""
     frames = [f for f in found if not f.empty]
     if not frames:
-        return pd.DataFrame(columns=COLUMNS)
+        return pd.DataFrame(columns=[*EVENT_COLUMNS, "_row", "_slot"])
     df = pd.concat(frames, ignore_index=True)
     for c in ("ts_utc", "received_utc", "wrote_utc"):
         df[c] = _utc_us(df[c])
-    wrote = df.groupby("received_utc")["wrote_utc"].transform("min")
-    df["available_utc"] = wrote.where(wrote >= df["received_utc"], df["received_utc"])
-    return df[COLUMNS].drop_duplicates().sort_values(["available_utc", "ts_utc", "event_id"]).reset_index(drop=True)
+    df["_row"] = df.groupby(EVENT_COLUMNS, dropna=False)["wrote_utc"].transform("min")
+    df["_slot"] = df.groupby("received_utc")["wrote_utc"].transform("min")
+    return df.drop(columns="wrote_utc").drop_duplicates()
+
+
+def date_copies(found: Iterable[pd.DataFrame]) -> pd.DataFrame:
+    """The distinct copies of `copies_in` frames, each dated by proof: it was received no later than the earliest write
+    of a file holding exactly that row, so that write is `available_utc` (never before the row's stamp). Judged per row,
+    never per stamp: the stamp is the job's slot, and a slot run again brings later values under the same stamp."""
+    df = _proofs(found)
+    if df.empty:
+        return pd.DataFrame(columns=COLUMNS)
+    df["available_utc"] = df["_row"].where(df["_row"] >= df["received_utc"], df["received_utc"])
+    return df[COLUMNS].sort_values(["available_utc", "ts_utc", "event_id"]).reset_index(drop=True)
+
+
+def rerun_rows(found: Iterable[pd.DataFrame]) -> int:
+    """Distinct rows whose own proof is over a minute later than their stamp's first: above 0, a slot was run again with
+    new values (one fetch writes its month files within seconds)."""
+    df = _proofs(found)
+    return 0 if df.empty else int((df["_row"] - df["_slot"] > pd.Timedelta(minutes=1)).sum())
