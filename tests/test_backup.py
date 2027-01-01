@@ -339,7 +339,14 @@ if [[ "$1" == backup ]]; then cat > "$CALLS.stdin"; fi
 """
 
 
-def _retention_script(tmp_path: Path, *args: str, role: bool = False) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+CALENDAR_DONE = """findings:
+  - id: CALENDAR-LAST-COPY-WINS
+    source: "the earlier versions are recovered from the daily backups"
+    check: {fn: manual, params: {done_on: 2027-01-02, evidence: "recovered"}}
+"""
+
+
+def _retention_script(tmp_path: Path, *args: str, role: bool = False, findings: str | None = CALENDAR_DONE) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     fake = tmp_path / "restic"
     fake.write_text(_FAKE_RESTIC_SH)
     fake.chmod(0o755)
@@ -349,8 +356,12 @@ def _retention_script(tmp_path: Path, *args: str, role: bool = False) -> tuple[s
     role_file.unlink(missing_ok=True)
     if role:
         role_file.write_text("brain\n")
+    register = tmp_path / "findings.yaml"
+    register.unlink(missing_ok=True)
+    if findings is not None:
+        register.write_text(findings)
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "RESTIC": str(fake), "CALLS": str(calls),
-           "GOLDBOT_ROLE_FILE": str(role_file), "RESTIC_REPOSITORY": SECRETS["restic-repository"],
+           "GOLDBOT_ROLE_FILE": str(role_file), "GOLDBOT_FINDINGS_FILE": str(register), "RESTIC_REPOSITORY": SECRETS["restic-repository"],
            "RESTIC_PASSWORD": "pw", "AWS_ACCESS_KEY_ID": "ak", "AWS_SECRET_ACCESS_KEY": "sk"}
     p = subprocess.run(["bash", str(ROOT / "scripts" / "backup_retention.sh"), *args], env=env, capture_output=True,
                        text=True, timeout=30, check=False)
@@ -392,6 +403,27 @@ def test_retention_script_refuses_on_a_goldbot_server_and_dry_run_uploads_no_mar
     p, calls = _retention_script(tmp_path, "--dry-run")
     assert p.returncode == 0, p.stderr
     assert all(c.endswith("--prune --dry-run") for c in calls) and not any(c.startswith("backup") for c in calls)
+
+
+_OPEN_ROW = CALENDAR_DONE.replace("{done_on: 2027-01-02, evidence: \"recovered\"}", "{}")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")
+@pytest.mark.parametrize("findings", [
+    _OPEN_ROW, _OPEN_ROW + CALENDAR_DONE.split("\n", 1)[1].replace("CALENDAR-LAST-COPY-WINS", "ANOTHER-ROW"),
+    CALENDAR_DONE.replace("CALENDAR-LAST-COPY-WINS", "ANOTHER-ROW"), None], ids=["open", "other-done", "no-row", "no-file"])
+def test_retention_refuses_to_prune_until_the_calendar_recovery_is_recorded(tmp_path, findings):
+    """The backups it deletes hold the only copy of the earlier calendar versions; the dry run deletes nothing."""
+    p, calls = _retention_script(tmp_path, findings=findings)
+    assert p.returncode == 3 and "recover_calendar_versions.py" in p.stderr and calls == []
+    p, calls = _retention_script(tmp_path, "--dry-run", findings=findings)
+    assert p.returncode == 0 and len(calls) == 2
+
+
+def test_the_retention_guard_reads_the_register_as_it_is_written():
+    """The guard matches text, so the real row must keep the shape it reads: one `check:` line."""
+    row = (ROOT / "config" / "findings.yaml").read_text().split("  - id: CALENDAR-LAST-COPY-WINS\n", 1)[1].split("\n  - id: ")[0]
+    assert len([ln for ln in row.splitlines() if ln.startswith("    check: {fn: manual, params: {")]) == 1
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")

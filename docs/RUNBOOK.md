@@ -1467,7 +1467,8 @@ sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py --apply   
 sudo -u goldbot .venv/bin/python scripts/recover_calendar_versions.py           # must say: 0 versions to add
 ```
 It only reads the backups and never writes `calendar_events`. Repeating it is safe. Not between 22:00 and 23:30 UTC, nor
-during a retention run. If it names a snapshot it could not read, run it again. Run it again too when health says
+during a retention run. `rows dated differently per row than per slot` above 0 means a calendar slot was once run again with
+new values; each is dated by its own file, so nothing needs doing. If it names a snapshot it could not read, run it again. Run it again too when health says
 `calendar_archive: error calendar versions not recorded`: the news blackout is not affected (the current rows are stored
 first), and that night's backup holds the missed copy.
 
@@ -1479,7 +1480,8 @@ security add-generic-password -a goldbot -s restic-password -w                 #
 security add-generic-password -a goldbot -s restic-retention-s3-access-key -w  # the RETENTION key: access key
 security add-generic-password -a goldbot -s restic-retention-s3-secret-key -w  # the RETENTION key: secret
 ```
-Before the very first run, recover the calendar versions (above): the run deletes most of the backups they are in.
+Before the very first run, recover the calendar versions (above): the run deletes most of the backups they are in. The
+script refuses to prune until `CALENDAR-LAST-COPY-WINS` in `config/findings.yaml` has its `done_on`; pull `main` first.
 Then, on the first weekend of each month, from the repository folder:
 ```bash
 scripts/backup_retention.sh --dry-run   # lists what would be forgotten (14 daily, 8 weekly, 12 monthly kept)
