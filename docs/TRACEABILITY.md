@@ -18,12 +18,12 @@ Status values:
 
 | Status | Rows |
 | --- | --- |
-| implemented | 371 |
+| implemented | 372 |
 | partial | 27 |
 | missing | 2 |
 | deviates | 20 |
 | in review | 27 |
-| **total** | **447** |
+| **total** | **448** |
 
 Fixed on this branch (failing test first, then the change): rows R6, D18 and X12 below.
 
@@ -248,6 +248,7 @@ Engine safety (failing test first, then the change): rows R7, R16, R17, R22, R23
 | R214 | "Fail closed: missing/corrupt evidence or unreadable table -> floors + dq_event" (ADR 0031), for a closed-trade record that is absent (finding CLOSED-TRADES-ABSENT): an account that never closed a trade is no fault; closes that only another record shows, a record that lost trades, or no aux.db to ask, hold every limit at its floor and raise one `closed_trades_absent` dq_event per decision, and the trades left still cut while nothing rises, as with an unreadable line; an engine start on a lost record raises one and blocks nothing | implemented | goldbot/ops/closed_evidence.py (`record_gap`, `lost_note`); goldbot/ops/limits_job.py `decide_account`; goldbot/risk/adaptive.py `LimitBounds.no_rise`; goldbot/ops/limits_replay.py; goldbot/engine/closed_record.py `read_at_start`; goldbot/ops/ledger.py `LedgerReport.records` | tests/test_closed_trades_absent.py::test_the_controller_holds_and_raises_one_event_when_the_closes_are_in_another_record; ::test_a_new_account_without_a_close_raises_no_absence_event; ::test_winning_shadow_trades_never_hide_losing_real_fills; ::test_a_torn_line_does_not_switch_off_the_cut_of_a_losing_strategy; ::test_new_closes_never_make_up_for_the_lost_ones_but_a_restored_file_does; ::test_a_second_ledger_run_the_same_day_never_erases_the_count_of_the_first; ::test_the_trades_left_of_a_lost_record_can_cut_a_strategy_but_never_raise_one; ::test_an_engine_start_on_a_lost_record_stores_one_event_and_blocks_nothing; ::test_every_report_names_a_lost_record_instead_of_an_empty_one |
 | R217 | Finding ENGINE-QUARANTINE-WARMSTART: after a crash between the two writes of `quarantine.move_rows` the engine's history reads (warm start, re-read, release reload) hold what the finished move would leave. Only the named copy goes; an honest later copy of the minute stays. No quarantine table names nothing; an unreadable one refuses entries (history_read, QuarantineReadError), keeps the bars for the exits and replaces the minutes that start loaded at the re-read that lifts it | implemented (2026-12-31, branch fix/quarantine-warmstart-1231) | goldbot/data/quarantine.py (quarantined_copies); goldbot/engine/history.py (_read_minutes, warm_start, _merge_read); goldbot/data/release.py; docs/RUNBOOK.md ("Entries refused history_read or history_short") | tests/test_engine_quarantine_warm_start.py |
 | R218 | The SSH tunnel from the brain to an MT5 box that is gone backs off (5 s for 10 minutes, then 2 minutes) and reaches a rebuilt box again with no manual step; a tunnel that is down or restart-looping has a health line, a fault unless its demo account is recorded as reclaimed | implemented (2026-12-31, branch fix/ops-loops-1231); the unit reaches a running brain only by the step in RUNBOOK 0.3g | goldbot/ops/linux/systemd/goldbot-bridge-tunnel.service; goldbot/ops/linux/systemd/goldbot-bridge-tunnel@.service; goldbot/ops/checks/tunnel.py; docs/RUNBOOK.md (0.3g) | tests/test_tunnel.py |
+| R219 | An engine that started wound down because the owner's real-money limits (ADR 0106) were missing FAILs health by name and alerts on Telegram (finding ADR0106-REAL-MONEY-MISMATCH-HEALTH) | implemented | goldbot/ops/services/engine.py (`wind_down_reason`), goldbot/engine/runner.py (state file key `wind_down`), goldbot/risk/supervisor.py `REAL_MONEY_MISMATCH`; goldbot/ops/checks/engine.py `check_real_money_mismatch` | tests/test_real_money_mismatch_health.py::test_an_engine_started_without_the_real_money_limits_fails_health_by_name_and_alerts; ::test_a_live_engine_with_its_limits_in_force_raises_nothing |
 
 Risk analytics (reporting tools, not design rows, so the counts are unchanged): `goldbot/research/ruin.py`
 (`run.py ruin`, playbook G-5) simulates R against the R9/R11/R13/R14 limits read from `config/settings.yaml`, applying

@@ -2344,8 +2344,8 @@ stricter wins): 1 % a trade with its round trip, the rest of the day's 2 % per e
 once two account reads reach 2 % (kept across restarts, cleared at 00:00 UTC), a halt at 15 % at the latest (12 %
 first), and each order within 1 % of the instrument's reference daily volume (`config/data/adv_reference.yaml`; a
 missing or stale figure refuses every real-money entry, `rm_volume_unknown`). An engine that starts on such an
-account without them forces them on and winds down (entries refused, exits run): read the journal line and fix the
-config before restarting.
+account without them forces them on and winds down (entries refused, exits run): health
+FAILs as `real_money_mismatch:<account>` with the reason and Telegram says so; fix the config before restarting.
 
 **Withdraw from a real-money account only when it is flat, then re-arm.** A withdrawal on real money never lowers the
 day, week or high-water marks (ADR 0042), so 2 % of the balance latches the day, 8 % sizes down, 12 % is a confirmed

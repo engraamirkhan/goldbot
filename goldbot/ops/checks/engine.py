@@ -36,7 +36,7 @@ from goldbot.ops.checks._base import (
 )
 from goldbot.ops.checks.registry import BLOCK_ACCOUNT, BLOCK_TAIL, register_check
 from goldbot.ops.watchdog import loop_heartbeat_path
-from goldbot.risk.supervisor import engine_fault
+from goldbot.risk.supervisor import REAL_MONEY_MISMATCH, engine_fault
 
 if TYPE_CHECKING:
     from goldbot.ops.health import HealthContext
@@ -333,6 +333,25 @@ def late_minutes(dq_warnings: list[Any]) -> tuple[list[str], str | None]:
         return keep, (f"{late} late broker minute(s): {replaced} replaced by the broker's bar, {pending} still "
                       "sampled (info)")
     return keep, None
+
+
+@register_check("account", block=BLOCK_ACCOUNT, pos=11)
+def check_real_money_mismatch(ctx: HealthContext, account_id: str) -> Check | None:
+    """ADR 0106 (fail closed): an account that may move real money "must start with the owner's real-money limits on".
+    An engine that found them off forced them on and runs wound down; its state file says so (`wind_down`, written by
+    ops/services/engine.py). A FAIL of its own name, whatever the market, so the Telegram alert is never merged into an
+    engine:<account> FAIL already told. None for every other engine; an unreadable file is engine:<account>'s."""
+    try:
+        e = _read_json(ctx.state_dir / f"engine_{account_id}.json")
+    except (ValueError, OSError):
+        return None
+    why = str(e.get("wind_down") or "") if isinstance(e, dict) else ""
+    if not why.startswith(REAL_MONEY_MISMATCH):
+        return None
+    return Check(name=f"{REAL_MONEY_MISMATCH}:{account_id}", status="fail", reason=(
+        f"engine started wound down: {why.removeprefix(REAL_MONEY_MISMATCH).lstrip(': ')}. The limits were forced on, "
+        "entries refused, exits run; correct the account's limits (ops/services/engine.py engine_limits) and restart "
+        "the engine"))
 
 
 @register_check("account", block=BLOCK_ACCOUNT, pos=12)

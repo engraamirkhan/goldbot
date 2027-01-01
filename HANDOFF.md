@@ -5,6 +5,9 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- A live engine that starts without the owner's real-money limits (ADR 0106) now FAILs health by name
+  (`real_money_mismatch:<account>`, alerted on Telegram). The engine already forced the limits on and wound down; it
+  now also writes why in its state file (`wind_down`), which health reads. No live engine exists, so nothing shows today.
 - An absent closed-trade record is told apart from a new account (finding CLOSED-TRADES-ABSENT).
   `ops/closed_evidence.record_gap` reads aux.db: `no_close_yet` (nothing shows a close: silent), `elsewhere` (closes
   only in the exploration or probe ledger, or a broker close by id that no record holds), `lost` (fewer trades up to a
