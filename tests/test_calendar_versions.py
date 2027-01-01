@@ -362,3 +362,39 @@ def test_a_value_that_comes_back_within_one_slot_is_still_recorded_live(tmp_path
     for h, f in enumerate(["0.2%", "0.3%", "0.2%"]):                 # the same slot, forced again twice
         _run(tmp_path, _feed(f), MON, at=MON + pd.Timedelta(hours=h + 1))
     assert [f for f, _ in _versions(tmp_path)] == ["0.2%", "0.3%", "0.2%"]
+
+
+def test_a_failed_write_and_a_rerun_after_the_release_do_not_hide_the_earlier_receipt(tmp_path, monkeypatch):
+    """Monday's versions write failed; the slot is forced again after the release, unchanged. The backup proves Monday."""
+    with monkeypatch.context() as m:
+        m.setattr(cv, "record", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        assert "error" in _run(tmp_path, _feed("0.2%"), MON)
+    wrote = MON + pd.Timedelta(seconds=8)
+    found = [cv.copies_in(_part(tmp_path, "mon", parse_ff_week(_feed("0.2%"), MON, TIER1), wrote))]
+    _run(tmp_path, _feed("0.2%"), MON, at=CPI + pd.Timedelta(hours=1))
+    s = Store(tmp_path / "data")
+    assert "CPI m/m" not in set(cv.held_before_release(s)["title"])
+    cv.record(s, cv.date_copies(found))
+    got = cv.held_before_release(s).set_index("title")
+    assert got.loc["CPI m/m", "forecast"] == "0.2%" and got.loc["CPI m/m", "available_utc"] == wrote
+    assert cv.pending(s, cv.date_copies(found)).empty
+
+
+def test_a_value_that_comes_back_within_one_slot_is_recovered_from_the_backups_alone(tmp_path):
+    found = [cv.copies_in(_part(tmp_path, f"b{h}", parse_ff_week(_feed(f), MON, TIER1), MON + pd.Timedelta(hours=h)))
+             for h, f in enumerate(["0.2%", "0.3%", "0.2%"], 1)]
+    s = Store(tmp_path / "data")
+    cv.record(s, cv.date_copies(found))
+    assert _versions(tmp_path) == [(f, MON + pd.Timedelta(hours=h)) for h, f in enumerate(["0.2%", "0.3%", "0.2%"], 1)]
+    assert cv.pending(s, cv.date_copies(found)).empty
+
+
+def test_the_live_jobs_own_reruns_within_one_slot_are_not_doubled(tmp_path):
+    """Two known rows of one stamp and content: a file is matched to the one stamped just after it, not the newest."""
+    found = []
+    for h, f in enumerate(["0.2%", "0.3%", "0.2%"], 1):
+        at = MON + pd.Timedelta(hours=h)
+        _run(tmp_path, _feed(f), MON, at=at)
+        found.append(cv.copies_in(_part(tmp_path, f"b{h}", parse_ff_week(_feed(f), MON, TIER1),
+                                        at - pd.Timedelta(milliseconds=10))))
+    assert cv.pending(Store(tmp_path / "data"), cv.date_copies(found)).empty
