@@ -1905,7 +1905,7 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "weekly red-team 2026-12-28: the calendar table is keyed on event_id alone (data/store.py), so the copy fetched after a release replaces the one before it; 92 percent of past events, and every USD tier-1 one, carry a receipt time after the event. Pass: each fetched version is kept with its receipt time, engines still read one current row per event (test), and the earlier versions are recovered from the daily backups before the first backup prune"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2027-01-01, evidence: "calendar_event_versions keeps each changed version with its receipt time and calendar_events still holds one row per event (tests/test_calendar_versions.py); 1475 versions of 1242 events recovered on the brain from 85 snapshots before the first prune, 1060 events have the copy held before their release, the current table is unchanged and a repeat run adds 0"}}
 
   - id: NEWS-FEED-LATE
     title: The news feed behind the shock blackout arrives in time, or its delay is shown
@@ -2039,7 +2039,7 @@ findings:
     severity: medium
     due: 2027-02-26
     source: "sre 2026-12-31: a deploy installs no units, so the memory limits and the tunnel back-off were installed by hand and nothing would show one missing. Pass: a daily read-only hash comparison of the installed units and drop-ins with the deployed commit, as a health line"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2027-01-01, evidence: "health unit_drift compares installed units and drop-ins with the repo copies and warns by name; read on the brain 2027-01-01 after the units were installed: it named the one unit made by hand and nothing else; tests/test_dashboard_tunnel.py and the unit_drift tests. It does not see a process older than its unit"}}
 
   - id: QUARANTINE-KEY-COLLISION
     title: The quarantine keeps every bad version of a minute, not one of two that share a bid close
