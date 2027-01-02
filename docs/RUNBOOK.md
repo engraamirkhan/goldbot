@@ -1502,15 +1502,15 @@ before 16 Oct 2026, whose drill took a lock. Deploy the current version; leftove
 
 ### 0.7 The unattended work cycle
 
-A scheduled Claude run (every 4 h, on the operator machine, not on the brain) does the maintenance: health, findings,
+A scheduled Claude run (every 4 h, from 2027-01-16 one good run a UTC day; on the operator machine, not on the brain) does the maintenance: health, findings,
 releases. Trading does not need it. After each run that ended well, `scripts/cycle_heartbeat.sh <log> <exit code>`
 writes `state/cycle_last.json` on the brain, and the health check `work_cycle` tells you when that stops:
 
 | `work_cycle` says | Do |
 | --- | --- |
 | warn `its sign-in ends from <date>` | On the machine that runs the cycle: `claude auth login` before that date, or `claude setup-token` for a long-lived token. Only you can sign in. |
-| warn `last good work cycle ended ... ago` (over 24 h) | The machine slept or is off, or the sign-in ended: wake it, read the newest cycle log, sign in again if it asks. |
-| no `work_cycle` line at all | No run has ever reported: the launcher does not call the script yet. Add it after the `claude` command, with that command's own exit code. |
+| warn `last good work cycle ended ... ago` (over 48 h) | The machine slept or is off, or the sign-in ended: wake it, read the newest cycle log, sign in again if it asks. |
+| no `work_cycle` line at all | No run has ever reported: the launcher does not call the script. Add it after the `claude` command, with that command's own exit code: save it on the next line (`rc=$?`), because `$?` after a `$(date)` is the date's. |
 
 #### 0.7a Days without a cycle
 
@@ -1521,8 +1521,8 @@ does run manages its own exits.
 | --- | --- |
 | Goes on by itself on the brain | Health and its Telegram alerts, the daily findings check, the nightly backup, the weekly restore drill, the monthly review on the 1st, the dashboard, and the outside dead man's switch if the whole brain is lost |
 | Stops | Fixes, merges, new releases, dependency updates, the daily scorecard, closing findings (past-due rows then read overdue), and a rebuild of the brain if its host is lost |
-| Who tells you | The findings check (07:15 UTC) reports `CYCLE-STOPPED` on issue #34 and Telegram, 3 to 4 days after the last scorecard |
-| The kill/continue read of 2027-01-15 (G3) | Already ruled maintenance (ADR 0125): a missing read gives the same result, never a delay. Only its post on #34 waits |
+| Who tells you | Health `work_cycle` on Telegram, 48 h after the last good run; if it already warns that the sign-in is ending, that one message is all it sends. The findings check (07:15 UTC) reports `CYCLE-STOPPED` on issue #34 and Telegram, 3 to 4 days after the last scorecard |
+| The kill/continue read of 2027-01-15 (G3) | Already ruled maintenance (ADR 0125): a missing read gives the same result, never a delay. If no cycle has posted it, the findings check states this default on #34 on 2027-01-16 (`G3-VERDICT-NOTICE`) |
 | To start it again | Sign in on the machine that runs the cycle (table above). The next slot continues from the saved notes |
 
 ### 0.8 Memory limits on the brain

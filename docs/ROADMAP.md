@@ -20,7 +20,7 @@ The kill/continue test (G3) reads on 2027-01-15 and is already ruled **MAINTENAN
 
 | Runs | How often | Accountable |
 | --- | --- | --- |
-| Work cycle: read health, fix faults and safety defects, work the findings register | once a day from 2027-01-16 (now every 4 h; the launcher still has to be changed) | program-director |
+| Work cycle: read health, fix faults and safety defects, work the findings register | once a day from 2027-01-16 (now every 4 h; the launcher switches by itself on that date) | program-director |
 | Reconcile: broker against ledger. Nothing new to compare without a box; the last tie-out is 2026-12-20 | in the cycle | finance-auditor |
 | Scorecard in `docs/process/scorecards/` | daily; the stopped-cycle alert depends on it | program-director |
 | Dependency and security updates | in the cycle; no update PR open longer than 7 days | release-manager |
@@ -33,7 +33,8 @@ work stop.
 
 **Watched by** brain health (Telegram, plus an outside dead-man alert if the brain goes silent) and the daily findings
 check on #34. If the cycle stops, that check says so 3 to 4 days after the last scorecard (CYCLE-STOPPED). The faster
-`work_cycle` health line has never started, because the launcher does not call it.
+`work_cycle` health line warns on Telegram 48 h after the last good run, or once when the sign-in is about to end (then
+CYCLE-STOPPED is the only later message); the launcher reports to it since 2027-01-02.
 
 **Stopped by the sign-in.** The Claude sign-in under the cycle ends between **2026-12-31 and 2027-01-03**
 (CYCLE-SIGNIN-EXPIRY). After that the brain keeps running, backing up and alerting; cycle work
@@ -50,7 +51,7 @@ whenever the laptop sleeps.
 | M4 | Cohort execution-cost read (descriptive) | research-director | script 2027-01-04, read Fri 2027-01-08 | Published, or recorded as not read by 2027-01-15; no extension |
 | M5 | Cost table v3 rebuilt | data-engineer | after the 2027-01-02 bar pull, fallback from 2027-01-09 | Published and signed by the quant-reviewer |
 | W2 | Research-only code deleted (section 4) | cto | Thu 2027-01-14 | Section 4 |
-| G3 | **Kill/continue read** | evaluator | snapshot 2027-01-10; read Fri 2027-01-15 12:00 UTC | Read as signed and posted on #34 the same day. A missing input gives MAINTENANCE, never a delay |
+| G3 | **Kill/continue read** | evaluator | snapshot 2027-01-10; read Fri 2027-01-15 12:00 UTC | Read as signed and posted on #34 the same day. A missing input gives MAINTENANCE, never a delay. With no cycle, the findings check states the default on #34 on 2027-01-16 |
 | W5 | Docs and worktrees tidied (section 4) | cto | Fri 2027-01-15 | Section 4 |
 | M6 | **Maintenance starts** | program-director | Sat 2027-01-16 | Cycle set to once a day; one statement on #34 |
 

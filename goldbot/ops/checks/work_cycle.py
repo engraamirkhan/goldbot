@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 NAME = "work_cycle"
 FILE = "cycle_last.json"
-WARN_H = 24.0                 # planned every 4 h; the longest gap with a working sign-in was 14 h (2026-12-25)
+WARN_H = 48.0                 # one cycle a UTC day from 2027-01-16 (G3-E): one missed day is told, a late one is not
 SIGNIN_WARN_DAYS = 7
 FUTURE_SLACK_S = 300.0        # clock skew between the two machines
 HOW = "run `claude auth login` on the machine that runs the cycle (RUNBOOK 'The unattended work cycle')"
