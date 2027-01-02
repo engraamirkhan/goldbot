@@ -5,6 +5,13 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- The G3 day no longer depends on a working cycle. `G3-VERDICT-NOTICE` in the findings register states the default
+  verdict in its title (not the signed read), so the daily findings check posts it on #34 when it is new and again on
+  2027-01-16 if no cycle has closed the row; Telegram names the row only. Close it
+  (`done_on`) in the PR of the cycle that posts the read.
+- The cycle launcher (operator machine, outside this repo) runs one good cycle a UTC day from 2027-01-16, logs the run's
+  real exit code (it always logged 0 before) and calls `scripts/cycle_heartbeat.sh`. Health `work_cycle` warns 48 h after
+  the last good run (was 24 h, too short for one run a day).
 - The economic calendar keeps the forecast it held before each release (CALENDAR-LAST-COPY-WINS). `calendar_events` and its readers, the
   tier-1 blackout included, are unchanged: one current row per event. `calendar_archive` then adds each changed version to the new
   append-only table `calendar_event_versions`, dated by when it was received (`available_utc`, not the job's slot). Research reads it with

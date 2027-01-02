@@ -729,7 +729,8 @@ findings:
     due: 2027-01-15
     source: audit 2026-11-20 engineering debt 8.
       Re-dated 2026-12-17 from 2026-12-04 to 2027-01-15 (program-director) - pruning merged worktrees is wave W5 of
-      the focus removal (ADR 0125 section 3, F11)
+      the focus removal (ADR 0125 section 3, F11). Progress 2027-01-02 - 52 merged worktrees that held only caches
+      removed; 28 merged ones hold local run files (state, dry-run data) and wait for a look; branches not triaged
     check: {fn: manual, params: {}}
 
   # ---------------------------------------------------------------- security (private: open weaknesses are never
@@ -1797,7 +1798,7 @@ findings:
     owner: sre
     severity: high
     due: 2026-12-30
-    source: "scorecard 2026-12-25: every cycle log since 12-25 10:31 UTC starts 'this sign-in ends between 2026-12-31 and 2027-01-03 ... use claude setup-token for unattended jobs'. After that date launchd starts the cycle and it cannot authenticate, so health, reconcile, deploys and the G3 read on 2027-01-15 stop with no alert. A CLI sign-in is an owner action (memory claude-runs-deploys). Pass: a cycle log after 2027-01-03 with no auth error and the warning gone, or a long-lived token in use for the cycle; until then the cycle prompt reports the days left. Progress 2026-12-26: the brain check work_cycle (RUNBOOK 0.7) tells the owner on Telegram when no cycle has ended well for 24 h or the sign-in ends within 7 days; it starts once the cycle launcher, which is outside this repo, calls scripts/cycle_heartbeat.sh. The sign-in itself is still open"
+    source: "scorecard 2026-12-25: every cycle log since 12-25 10:31 UTC starts 'this sign-in ends between 2026-12-31 and 2027-01-03 ... use claude setup-token for unattended jobs'. After that date launchd starts the cycle and it cannot authenticate, so health, reconcile, deploys and the G3 read on 2027-01-15 stop with no alert. A CLI sign-in is an owner action (memory claude-runs-deploys). Pass: a cycle log after 2027-01-03 with no auth error and the warning gone, or a long-lived token in use for the cycle; until then the cycle prompt reports the days left. Progress 2027-01-02: the launcher now calls scripts/cycle_heartbeat.sh, and it logs the run's real exit code (before, every run read as ended well, so a failed sign-in would have too). Progress 2026-12-26: the brain check work_cycle (RUNBOOK 0.7) tells the owner on Telegram when no cycle has ended well for 24 h or the sign-in ends within 7 days; it starts once the cycle launcher, which is outside this repo, calls scripts/cycle_heartbeat.sh. The sign-in itself is still open"
     check: {fn: manual, params: {}}
 
   - id: UPDATE-PR-AGE-RESET
@@ -2089,4 +2090,14 @@ findings:
     due: 2027-03-31
     source: "author and trading-safety 2027-01-01: report_now passes no reference daily volume, so as_if_real_money can never be met and the paper gate can be neither recorded nor unlocked. It fails closed. Pass: the sourced volume of each instrument is passed, a missing one still reads not met, with a test and a trading-safety review, because this makes a gate reachable"
     blocks_live: true
+    check: {fn: manual, params: {}}
+
+  # The title IS the notice: the daily check posts it on issue 34 as a new row, and again as past due on 2027-01-16 (the
+  # Telegram line names the row only), even when no work cycle has run since the sign-in ended. Close it (done_on) in the PR of the cycle that posts the read
+  - id: G3-VERDICT-NOTICE
+    title: "G3 of 2027-01-15: MAINTENANCE by rule (G3-D, ADR 0125); signed read not posted"
+    owner: evaluator
+    severity: high
+    due: 2027-01-15
+    source: "scorecards 2027-01-01 and 2027-01-02: the read, its post and the switch to one cycle a day all need a working sign-in, which ends by 2027-01-03. No outcome is needed: route A closed empty (2026-12-06, K 0); route B needs a model active after the 2027-01-10 run, and the 2026-12-15 focus ruling removed the 01-03 and 01-10 runs; G3-D gives MAINTENANCE for missed runs, never a delay. Box-learn ran under the owner's G3-F override, which does not change the verdict. Pass: the evaluator's read is posted on issue 34. This notice is not the signed read: if no cycle runs, it states the default until the read is posted."
     check: {fn: manual, params: {}}

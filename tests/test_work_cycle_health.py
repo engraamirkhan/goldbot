@@ -28,7 +28,7 @@ def _ended(hours: float) -> str:
     return (NOW - pd.Timedelta(hours=hours)).isoformat()
 
 
-@pytest.mark.parametrize(("hours", "status"), [(1, "ok"), (23.9, "ok"), (24.1, "warn"), (500, "warn")])
+@pytest.mark.parametrize(("hours", "status"), [(1, "ok"), (30, "ok"), (47.9, "ok"), (48.1, "warn"), (500, "warn")])
 def test_age_of_the_last_good_run(tmp_path, hours, status):
     c = _check(tmp_path, {"ended_at": _ended(hours), "signin_ends": None})
     assert c.status == status and "last good work cycle ended" in c.reason
